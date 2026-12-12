@@ -8,13 +8,67 @@ enum class DrowsinessState(val labelTr: String) {
     NO_FACE_LOW_LIGHT("Yüz / Işık Yetersiz")
 }
 
+enum class AlertReason(val messageTr: String) {
+    NONE("Her şey yolunda"),
+    MICRO_SLEEP("Gözleriniz 1,5 saniyeden uzun süredir kapalı!"),
+    PERCLOS_HIGH("Göz kapalılık oranı kritik seviyede (PERCLOS)"),
+    HEAD_DROP("Başınız öne düştü — uyanın!"),
+    FREQUENT_YAWNING("Sık esneme tespit edildi, mola vermeyi düşünün"),
+    LOOKING_AWAY("Gözünüzü yoldan ayırdınız"),
+    NO_FACE_OR_LOW_LIGHT("Yüz algılanamıyor veya kabin ışığı çok düşük")
+}
+
+data class NormalizedPoint(
+    val x: Float,
+    val y: Float
+)
+
+data class FaceFrameMetrics(
+    val timestampMs: Long,
+    val faceDetected: Boolean,
+    val ear: Float = 0f,
+    val eyeBlinkScore: Float = 0f,
+    val jawOpenScore: Float = 0f,
+    val smileScore: Float = 0f,
+    val headPitchDeg: Float = 0f,
+    val headYawDeg: Float = 0f,
+    val frameLuma: Float = 128f,
+    val inferenceMs: Int = 0,
+    val leftEyeContour: List<NormalizedPoint> = emptyList(),
+    val rightEyeContour: List<NormalizedPoint> = emptyList(),
+    val faceOvalContour: List<NormalizedPoint> = emptyList()
+)
+
+data class DrowsinessEvaluation(
+    val state: DrowsinessState,
+    val reason: AlertReason,
+    val perclosPercent: Int,
+    val calibrationProgress: Float,
+    val calibratedEarBase: Float,
+    val yawnCount: Int,
+    val warningCount: Int,
+    val criticalAlarmCount: Int
+)
+
 data class CockpitTelemetry(
     val state: DrowsinessState = DrowsinessState.ATTENTIVE,
+    val alertReason: AlertReason = AlertReason.NONE,
     val earValue: Float = 0.31f,
-    val perclosPercent: Int = 6,
-    val headPitchDeg: Float = -2.4f,
-    val fps: Int = 12,
-    val inferenceMs: Int = 28,
+    val calibratedEarBase: Float = 0.31f,
+    val calibrationProgress: Float = 1f,
+    val perclosPercent: Int = 0,
+    val headPitchDeg: Float = 0f,
+    val headYawDeg: Float = 0f,
+    val frameLuma: Float = 128f,
+    val fps: Int = 0,
+    val inferenceMs: Int = 0,
+    val yawnCount: Int = 0,
+    val warningCount: Int = 0,
+    val criticalAlarmCount: Int = 0,
+    val delegateLabel: String = "CPU",
     val isEngineerOverlayEnabled: Boolean = true,
-    val isMonitoringActive: Boolean = false
+    val isMonitoringActive: Boolean = false,
+    val leftEyeContour: List<NormalizedPoint> = emptyList(),
+    val rightEyeContour: List<NormalizedPoint> = emptyList(),
+    val faceOvalContour: List<NormalizedPoint> = emptyList()
 )
