@@ -1,65 +1,154 @@
 package com.gozcuyol.app.ui.cockpit
 
+import android.app.Application
 import android.os.SystemClock
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.gozcuyol.app.core.sensor.MotionReading
+import com.gozcuyol.app.core.sms.PlatformSosDispatcher
+import com.gozcuyol.app.core.sms.SosPayload
+import com.gozcuyol.app.data.local.DriveSessionEntity
+import com.gozcuyol.app.data.local.EmergencyContact
+import com.gozcuyol.app.data.local.EmergencyContactStore
+import com.gozcuyol.app.data.local.GozcuYolDatabase
+import com.gozcuyol.app.domain.detector.CrashDetector
 import com.gozcuyol.app.domain.detector.DrowsinessDetector
+import com.gozcuyol.app.domain.model.ActiveCrashAlert
 import com.gozcuyol.app.domain.model.AlertReason
 import com.gozcuyol.app.domain.model.CockpitTelemetry
+import com.gozcuyol.app.domain.model.CrashStatus
 import com.gozcuyol.app.domain.model.DrowsinessState
 import com.gozcuyol.app.domain.model.FaceFrameMetrics
+import com.gozcuyol.app.domain.model.MotionSample
+import com.gozcuyol.app.domain.scoring.DriverScoreCalculator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
-class CockpitViewModel : ViewModel() {
+class CockpitViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val detector = DrowsinessDetector()
+    private val drowsinessDetector = DrowsinessDetector()
+    private val crashDetector = CrashDetector()
+    private val sessionDao = GozcuYolDatabase.getInstance(application).driveSessionDao()
+    private val contactStore = EmergencyContactStore(application)
+    private val sosDispatcher = PlatformSosDispatcher()
 
     private val _telemetry = MutableStateFlow(CockpitTelemetry())
     val telemetry: StateFlow<CockpitTelemetry> = _telemetry.asStateFlow()
 
+    private val _activeCrashAlert = MutableStateFlow<ActiveCrashAlert?>(null)
+    val activeCrashAlert: StateFlow<ActiveCrashAlert?> = _activeCrashAlert.asStateFlow()
+
+    val emergencyContact: StateFlow<EmergencyContact> = contactStore.contact
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    private var sessionStartedEpochMs = 0L
+    private var sessionMaxSpeedKmh = 0f
+    private var sessionPeakGForce = 1.0f
+    private var sessionCrashDetected = false
 
     private var fpsWindowStartMs = 0L
     private var framesInWindow = 0
     private var currentFps = 0
     private var demoSimulationActive = false
+    private var latestLat: Double? = null
+    private var latestLng: Double? = null
+    private var countdownJob: Job? = null
 
     fun toggleMonitoring() {
         val nextActive = !_telemetry.value.isMonitoringActive
         if (nextActive) {
-            detector.reset()
-            demoSimulationActive = false
-            fpsWindowStartMs = SystemClock.uptimeMillis()
-            framesInWindow = 0
-            currentFps = 0
-            _errorMessage.value = null
-            _telemetry.update {
-                it.copy(
-                    isMonitoringActive = true,
-                    state = DrowsinessState.CALIBRATING,
-                    alertReason = AlertReason.NONE,
-                    calibrationProgress = 0f,
-                    yawnCount = 0,
-                    warningCount = 0,
-                    criticalAlarmCount = 0
-                )
-            }
+            startNewSession()
         } else {
-            demoSimulationActive = false
-            _telemetry.update {
-                it.copy(
-                    isMonitoringActive = false,
-                    state = DrowsinessState.ATTENTIVE,
-                    alertReason = AlertReason.NONE,
-                    fps = 0,
-                    leftEyeContour = emptyList(),
-                    rightEyeContour = emptyList(),
-                    faceOvalContour = emptyList()
-                )
+            finishCurrentSessionAndSave()
+        }
+    }
+
+    private fun startNewSession() {
+        drowsinessDetector.reset()
+        crashDetector.reset()
+        countdownJob?.cancel()
+        _activeCrashAlert.value = null
+        demoSimulationActive = false
+
+        sessionStartedEpochMs = System.currentTimeMillis()
+        sessionMaxSpeedKmh = 0f
+        sessionPeakGForce = 1.0f
+        sessionCrashDetected = false
+
+        fpsWindowStartMs = SystemClock.uptimeMillis()
+        framesInWindow = 0
+        currentFps = 0
+        _errorMessage.value = null
+
+        _telemetry.update {
+            it.copy(
+                isMonitoringActive = true,
+                state = DrowsinessState.CALIBRATING,
+                alertReason = AlertReason.NONE,
+                calibrationProgress = 0f,
+                currentGForce = 1.0f,
+                peakGForce = 1.0f,
+                yawnCount = 0,
+                warningCount = 0,
+                criticalAlarmCount = 0
+            )
+        }
+    }
+
+    private fun finishCurrentSessionAndSave() {
+        val current = _telemetry.value
+        val durationSec = ((System.currentTimeMillis() - sessionStartedEpochMs) / 1000L).coerceAtLeast(1L)
+        val shouldPersist = durationSec >= 3L ||
+            current.criticalAlarmCount > 0 ||
+            current.warningCount > 0 ||
+            current.yawnCount > 0 ||
+            sessionCrashDetected
+
+        if (shouldPersist && sessionStartedEpochMs > 0L) {
+            val score = DriverScoreCalculator.calculate(
+                criticalAlarmCount = current.criticalAlarmCount + if (sessionCrashDetected) 1 else 0,
+                warningCount = current.warningCount,
+                yawnCount = current.yawnCount
+            )
+            val entity = DriveSessionEntity(
+                startedAtEpochMs = sessionStartedEpochMs,
+                durationSeconds = durationSec,
+                maxSpeedKmh = sessionMaxSpeedKmh,
+                peakGForce = sessionPeakGForce,
+                criticalAlarmCount = current.criticalAlarmCount,
+                warningCount = current.warningCount,
+                yawnCount = current.yawnCount,
+                crashDetected = sessionCrashDetected,
+                safetyScore = score
+            )
+            viewModelScope.launch(Dispatchers.IO) {
+                sessionDao.insertSession(entity)
             }
+        }
+
+        countdownJob?.cancel()
+        _activeCrashAlert.value = null
+        demoSimulationActive = false
+        sessionStartedEpochMs = 0L
+
+        _telemetry.update {
+            it.copy(
+                isMonitoringActive = false,
+                state = DrowsinessState.ATTENTIVE,
+                alertReason = AlertReason.NONE,
+                fps = 0,
+                leftEyeContour = emptyList(),
+                rightEyeContour = emptyList(),
+                faceOvalContour = emptyList()
+            )
         }
     }
 
@@ -88,7 +177,7 @@ class CockpitViewModel : ViewModel() {
             fpsWindowStartMs = metrics.timestampMs
         }
 
-        val eval = detector.processFrame(metrics)
+        val eval = drowsinessDetector.processFrame(metrics)
         _telemetry.update {
             it.copy(
                 state = eval.state,
@@ -112,26 +201,149 @@ class CockpitViewModel : ViewModel() {
         }
     }
 
+    fun onMotionReading(reading: MotionReading) {
+        if (!_telemetry.value.isMonitoringActive) return
+
+        latestLat = reading.latitude ?: latestLat
+        latestLng = reading.longitude ?: latestLng
+        val speed = reading.sample.speedKmh ?: _telemetry.value.speedKmh
+        if (speed > sessionMaxSpeedKmh) sessionMaxSpeedKmh = speed
+        if (reading.sample.gForce > sessionPeakGForce) sessionPeakGForce = reading.sample.gForce
+
+        _telemetry.update {
+            it.copy(
+                currentGForce = reading.sample.gForce,
+                peakGForce = sessionPeakGForce,
+                speedKmh = speed,
+                hasValidGps = reading.sample.hasValidGps
+            )
+        }
+
+        if (_activeCrashAlert.value != null) return
+
+        val eval = crashDetector.processSample(reading.sample)
+        if (eval.status == CrashStatus.CRASH_CONFIRMED) {
+            sessionCrashDetected = true
+            startCrashCountdown(
+                peakG = eval.peakGForce,
+                reason = eval.reasonTr,
+                isSimulated = false
+            )
+        }
+    }
+
     /**
-     * Jüri masasında veya kamerasız emülatörde gerçek DrowsinessDetector durum makinesini
-     * 1.6 saniyelik kapalı göz senaryosuyla tetikler.
+     * Jüri masasında gerçek CrashDetector motoruna 5.2G çarpışma + 75→2 km/sa ani duruş
+     * sensör serisi enjekte ederek 15 saniyelik SOS geri sayımını canlı gösterir.
      */
+    fun triggerDemoCrash() {
+        if (!_telemetry.value.isMonitoringActive) {
+            startNewSession()
+        }
+        crashDetector.reset()
+        crashDetector.processSample(
+            MotionSample(timestampMs = 0L, gForce = 1.0f, angularSpeedRadPerSec = 0.1f, speedKmh = 76f, hasValidGps = true)
+        )
+        crashDetector.processSample(
+            MotionSample(timestampMs = 800L, gForce = 5.2f, angularSpeedRadPerSec = 3.8f, speedKmh = 58f, hasValidGps = true)
+        )
+        val confirmed = crashDetector.processSample(
+            MotionSample(timestampMs = 1600L, gForce = 1.0f, angularSpeedRadPerSec = 0.1f, speedKmh = 2f, hasValidGps = true)
+        )
+        if (confirmed.status == CrashStatus.CRASH_CONFIRMED) {
+            sessionPeakGForce = confirmed.peakGForce
+            sessionMaxSpeedKmh = maxOf(sessionMaxSpeedKmh, 76f)
+            sessionCrashDetected = true
+            _telemetry.update {
+                it.copy(currentGForce = confirmed.peakGForce, peakGForce = sessionPeakGForce, speedKmh = 2f)
+            }
+            startCrashCountdown(
+                peakG = confirmed.peakGForce,
+                reason = confirmed.reasonTr,
+                isSimulated = true
+            )
+        }
+    }
+
+    private fun startCrashCountdown(peakG: Float, reason: String, isSimulated: Boolean) {
+        countdownJob?.cancel()
+        val lat = latestLat ?: if (isSimulated) 41.0082 else null
+        val lng = latestLng ?: if (isSimulated) 28.9784 else null
+
+        _activeCrashAlert.value = ActiveCrashAlert(
+            timestampMs = System.currentTimeMillis(),
+            peakGForce = peakG,
+            latitude = lat,
+            longitude = lng,
+            reasonTr = reason,
+            secondsRemaining = 15,
+            isSimulated = isSimulated
+        )
+
+        countdownJob = viewModelScope.launch {
+            for (sec in 15 downTo 1) {
+                _activeCrashAlert.update { it?.copy(secondsRemaining = sec) }
+                delay(1_000L)
+            }
+            dispatchSosNow()
+        }
+    }
+
+    fun cancelCrashAlert() {
+        countdownJob?.cancel()
+        crashDetector.reset()
+        _activeCrashAlert.value = null
+    }
+
+    fun dispatchSosNow() {
+        countdownJob?.cancel()
+        val currentAlert = _activeCrashAlert.value ?: return
+        if (currentAlert.isDispatched) return
+
+        val contact = contactStore.contact.value
+        val result = if (!contact.autoSosEnabled && !currentAlert.isSimulated) {
+            "Otomatik SOS ayarlardan kapalı olduğu için gönderilmedi."
+        } else {
+            sosDispatcher.dispatch(
+                context = getApplication(),
+                payload = SosPayload(
+                    recipientName = contact.name.ifBlank { "Acil Yakınım" },
+                    recipientPhone = contact.phone,
+                    peakGForce = currentAlert.peakGForce,
+                    latitude = currentAlert.latitude,
+                    longitude = currentAlert.longitude,
+                    reasonTr = currentAlert.reasonTr,
+                    isSimulated = currentAlert.isSimulated
+                )
+            ).summaryTr
+        }
+
+        _activeCrashAlert.update {
+            it?.copy(
+                secondsRemaining = 0,
+                isDispatched = true,
+                dispatchStatusMessage = result
+            )
+        }
+    }
+
     fun triggerDemoMicroSleep() {
-        detector.reset()
+        if (!_telemetry.value.isMonitoringActive) {
+            startNewSession()
+        }
+        drowsinessDetector.reset()
         demoSimulationActive = true
 
-        // 3 sn kalibrasyon enjeksiyonu
         for (t in 0L..3200L step 200L) {
-            detector.processFrame(
+            drowsinessDetector.processFrame(
                 FaceFrameMetrics(timestampMs = t, faceDetected = true, ear = 0.31f, eyeBlinkScore = 0.08f)
             )
         }
-        // 1.6 sn mikro-uyku enjeksiyonu
-        var eval = detector.processFrame(
+        var eval = drowsinessDetector.processFrame(
             FaceFrameMetrics(timestampMs = 3400L, faceDetected = true, ear = 0.10f, eyeBlinkScore = 0.88f)
         )
         for (t in 3600L..5200L step 200L) {
-            eval = detector.processFrame(
+            eval = drowsinessDetector.processFrame(
                 FaceFrameMetrics(
                     timestampMs = t,
                     faceDetected = true,
@@ -163,7 +375,7 @@ class CockpitViewModel : ViewModel() {
 
     fun recoverFromDemo() {
         demoSimulationActive = false
-        detector.reset()
+        drowsinessDetector.reset()
         _telemetry.update {
             it.copy(
                 state = DrowsinessState.ATTENTIVE,
