@@ -123,6 +123,11 @@ class AlertManager(context: Context) {
         }
     }
 
+    fun triggerCrashCountdownAlert() {
+        startCriticalSiren()
+        speak("Olası kaza algılandı! İyiyseniz iptal butonuna basın.")
+    }
+
     fun stopAlerts() {
         stopCriticalSiren()
         try {

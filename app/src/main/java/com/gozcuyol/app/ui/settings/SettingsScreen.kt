@@ -1,22 +1,45 @@
 package com.gozcuyol.app.ui.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gozcuyol.app.BuildConfig
+import com.gozcuyol.app.data.local.EmergencyContactStore
 import com.gozcuyol.app.ui.theme.AmoledBlack
 import com.gozcuyol.app.ui.theme.CockpitCard
 import com.gozcuyol.app.ui.theme.GozcuYolTheme
@@ -29,15 +52,38 @@ fun SettingsScreen(
     flavorLabel: String = BuildConfig.FLAVOR_LABEL,
     directSmsEnabled: Boolean = BuildConfig.ENABLE_DIRECT_SMS
 ) {
+    val context = LocalContext.current
+    val store = remember { EmergencyContactStore(context) }
+    val savedContact by store.contact.collectAsStateWithLifecycle()
+
+    var nameInput by remember(savedContact.name) { mutableStateOf(savedContact.name) }
+    var phoneInput by remember(savedContact.phone) { mutableStateOf(savedContact.phone) }
+    var autoSosEnabled by remember(savedContact.autoSosEnabled) { mutableStateOf(savedContact.autoSosEnabled) }
+    var savedBanner by remember { mutableStateOf(false) }
+
+    var hasSmsPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasSmsPermission = granted
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(AmoledBlack)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Ayarlar & Sistem",
+            text = "Ayarlar & Acil Kişi (ICE)",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             color = TextPrimary
@@ -50,7 +96,90 @@ fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Acil Durum Kişisi (Kaza SOS)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = {
+                        nameInput = it
+                        savedBanner = false
+                    },
+                    label = { Text("Yakın Adı (ör. Anne / Kardeş)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = phoneInput,
+                    onValueChange = {
+                        phoneInput = it
+                        savedBanner = false
+                    },
+                    label = { Text("Telefon Numarası (ör. +90555...)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "15 sn sonra otomatik SOS gönder",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                    Switch(
+                        checked = autoSosEnabled,
+                        onCheckedChange = {
+                            autoSosEnabled = it
+                            savedBanner = false
+                        }
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        store.save(nameInput, phoneInput, autoSosEnabled)
+                        savedBanner = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SafeGreen,
+                        contentColor = AmoledBlack
+                    )
+                ) {
+                    Text("Acil Kişiyi Kaydet", fontWeight = FontWeight.Bold)
+                }
+
+                if (savedBanner) {
+                    Text(
+                        text = "Acil kişi bilgileri yerel depoya kaydedildi.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SafeGreen
+                    )
+                }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CockpitCard)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "Aktif Derleme Modu (Build Flavor)",
@@ -67,11 +196,26 @@ fun SettingsScreen(
                     text = if (directSmsEnabled) {
                         "Doğrudan internetsiz SMS (SmsManager) aktif — Yarışma/APK modu."
                     } else {
-                        "Play Store uyumlu SOS modu (doğrudan SEND_SMS izni kapalı)."
+                        "Play Store uyumlu SOS modu (hazır SMS ekranı, SEND_SMS izni yok)."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
+
+                if (directSmsEnabled && !hasSmsPermission) {
+                    OutlinedButton(
+                        onClick = { smsPermissionLauncher.launch(Manifest.permission.SEND_SMS) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("İnternetsiz SMS İzni Ver (SEND_SMS)")
+                    }
+                } else if (directSmsEnabled) {
+                    Text(
+                        text = "SEND_SMS izni aktif ✓",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SafeGreen
+                    )
+                }
             }
         }
     }
