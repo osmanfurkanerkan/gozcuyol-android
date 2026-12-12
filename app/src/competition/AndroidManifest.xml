@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Yalnızca competition (yarışma/APK) flavor'ında doğrudan offline SMS izni bulunur.
+         Play Store flavor'ı bu izni manifest'e dahil etmez. -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+</manifest>
