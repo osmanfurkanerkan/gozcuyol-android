@@ -3,6 +3,7 @@ package com.gozcuyol.app.ui.cockpit
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,11 +61,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gozcuyol.app.core.audio.AlertManager
 import com.gozcuyol.app.core.camera.DriverCameraView
+import com.gozcuyol.app.core.sensor.VehicleMotionMonitor
 import com.gozcuyol.app.domain.model.AlertReason
 import com.gozcuyol.app.domain.model.CockpitTelemetry
 import com.gozcuyol.app.domain.model.DrowsinessState
-import com.gozcuyol.app.domain.model.FaceFrameMetrics
 import com.gozcuyol.app.domain.model.NormalizedPoint
+import com.gozcuyol.app.service.DrivingMonitorService
+import com.gozcuyol.app.ui.sos.SosCountdownOverlay
 import com.gozcuyol.app.ui.theme.AmoledBlack
 import com.gozcuyol.app.ui.theme.CockpitCard
 import com.gozcuyol.app.ui.theme.CriticalRed
@@ -83,8 +86,9 @@ fun CockpitScreen(
     errorMessage: String?,
     onToggleMonitoring: () -> Unit,
     onToggleEngineerOverlay: () -> Unit,
-    onRequestCameraPermission: () -> Unit,
+    onRequestPermissions: () -> Unit,
     onTriggerDemoMicroSleep: () -> Unit,
+    onTriggerDemoCrash: () -> Unit,
     onRecoverFromDemo: () -> Unit,
     cameraContent: @Composable (Modifier) -> Unit
 ) {
@@ -139,7 +143,7 @@ fun CockpitScreen(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Faz 1 MVP • ${telemetry.delegateLabel} • ${telemetry.fps} FPS",
+                        text = "Faz 2 • ${telemetry.delegateLabel} • ${telemetry.fps} FPS • ${String.format(Locale.US, "%.1fG", telemetry.currentGForce)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -156,7 +160,6 @@ fun CockpitScreen(
                 )
             }
 
-            // Durum Kartı
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -210,7 +213,6 @@ fun CockpitScreen(
                 }
             }
 
-            // Canlı Kamera + 478 Landmark Overlay (Demo Overlay açıkken)
             if (telemetry.isEngineerOverlayEnabled) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -224,7 +226,7 @@ fun CockpitScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(220.dp)
+                                .height(200.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(AmoledBlack),
                             contentAlignment = Alignment.Center
@@ -236,12 +238,12 @@ fun CockpitScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = "Canlı yüz takibi için kamera izni gerekli",
+                                            text = "Kamera ve konum izni gerekli",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = TextSecondary
                                         )
-                                        OutlinedButton(onClick = onRequestCameraPermission) {
-                                            Text("Kamera İzni Ver")
+                                        OutlinedButton(onClick = onRequestPermissions) {
+                                            Text("İzinleri Ver")
                                         }
                                     }
                                 }
@@ -257,7 +259,7 @@ fun CockpitScreen(
                                 }
                                 else -> {
                                     Text(
-                                        text = "Takibi başlattığında CameraX + MediaPipe\n478 yüz noktası burada canlı çizilecek",
+                                        text = "Takibi başlattığında CameraX + MediaPipe\nve 50 Hz kaza sensörleri aktif olacak",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary
                                     )
@@ -275,10 +277,13 @@ fun CockpitScreen(
                             )
                             MetricTile(label = "PERCLOS", value = "%${telemetry.perclosPercent}")
                             MetricTile(
-                                label = "Pitch",
-                                value = String.format(Locale.US, "%.0f°", telemetry.headPitchDeg)
+                                label = "G-Kuvveti",
+                                value = String.format(Locale.US, "%.1fG", telemetry.currentGForce)
                             )
-                            MetricTile(label = "Gecikme", value = "${telemetry.inferenceMs} ms")
+                            MetricTile(
+                                label = "Hız",
+                                value = "${telemetry.speedKmh.toInt()} km"
+                            )
                         }
 
                         Row(
@@ -288,30 +293,35 @@ fun CockpitScreen(
                             MetricTile(label = "Esneme", value = "${telemetry.yawnCount}")
                             MetricTile(label = "Uyarı", value = "${telemetry.warningCount}")
                             MetricTile(label = "Kritik", value = "${telemetry.criticalAlarmCount}")
-                            MetricTile(
-                                label = "Işık",
-                                value = "${telemetry.frameLuma.toInt()}"
-                            )
+                            MetricTile(label = "Gecikme", value = "${telemetry.inferenceMs} ms")
                         }
 
                         // Jüri / Emülatör Test Çubuğu
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             OutlinedButton(
                                 onClick = onTriggerDemoMicroSleep,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Uyku Simüle Et", style = MaterialTheme.typography.labelMedium)
+                                Text("Uyku", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = onTriggerDemoCrash,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CriticalRed)
+                            ) {
+                                Text("Kaza 5G", style = MaterialTheme.typography.labelMedium, color = CriticalRed)
                             }
                             OutlinedButton(
                                 onClick = onRecoverFromDemo,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Normal'e Dön", style = MaterialTheme.typography.labelMedium)
+                                Text("Normal", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -324,7 +334,7 @@ fun CockpitScreen(
         Button(
             onClick = {
                 if (!hasCameraPermission && !telemetry.isMonitoringActive) {
-                    onRequestCameraPermission()
+                    onRequestPermissions()
                 } else {
                     onToggleMonitoring()
                 }
@@ -339,7 +349,7 @@ fun CockpitScreen(
             )
         ) {
             Text(
-                text = if (telemetry.isMonitoringActive) "Sürüş Takibini Durdur" else "Sürüş Takibini Başlat",
+                text = if (telemetry.isMonitoringActive) "Sürüşü Bitir & Kaydet" else "Sürüş Takibini Başlat",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -405,7 +415,7 @@ private fun MetricTile(label: String, value: String) {
         color = AmoledBlack
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(text = label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
@@ -423,6 +433,8 @@ private fun MetricTile(label: String, value: String) {
 fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
     val context = LocalContext.current
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val activeCrashAlert by viewModel.activeCrashAlert.collectAsStateWithLifecycle()
+    val emergencyContact by viewModel.emergencyContact.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
 
     var hasCameraPermission by remember {
@@ -432,43 +444,88 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
         )
     }
 
+    val requiredPermissions = remember {
+        buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasCameraPermission = granted
-        if (granted && !telemetry.isMonitoringActive) {
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val cameraGranted = results[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = cameraGranted
+        if (cameraGranted && !telemetry.isMonitoringActive) {
             viewModel.toggleMonitoring()
         }
     }
 
     val alertManager = remember { AlertManager(context) }
-
-    LaunchedEffect(telemetry.state, telemetry.alertReason, telemetry.isMonitoringActive) {
-        alertManager.onStateUpdate(
-            state = telemetry.state,
-            reason = telemetry.alertReason,
-            isMonitoringActive = telemetry.isMonitoringActive
+    val motionMonitor = remember {
+        VehicleMotionMonitor(
+            context = context,
+            onReading = viewModel::onMotionReading
         )
     }
 
-    // Sürüş aktifken ekran uykuya geçmesin
+    // 50 Hz ivmeölçer/jiroskop + GPS + Foreground Service yaşam döngüsü
     DisposableEffect(telemetry.isMonitoringActive) {
         val window = (context as? Activity)?.window
         if (telemetry.isMonitoringActive) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            motionMonitor.start()
+            DrivingMonitorService.startSafely(context)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            motionMonitor.stop()
+            DrivingMonitorService.stopSafely(context)
         }
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            motionMonitor.stop()
+            DrivingMonitorService.stopSafely(context)
+        }
+    }
+
+    LaunchedEffect(telemetry.state, telemetry.alertReason, telemetry.isMonitoringActive, activeCrashAlert) {
+        if (activeCrashAlert != null && !activeCrashAlert!!.isDispatched) {
+            alertManager.triggerCrashCountdownAlert()
+        } else if (activeCrashAlert != null && activeCrashAlert!!.isDispatched) {
+            alertManager.stopAlerts()
+        } else {
+            alertManager.onStateUpdate(
+                state = telemetry.state,
+                reason = telemetry.alertReason,
+                isMonitoringActive = telemetry.isMonitoringActive
+            )
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose { alertManager.release() }
+        onDispose {
+            motionMonitor.stop()
+            alertManager.release()
+        }
     }
 
-    // Sürüş Modunda (Demo Overlay kapalıyken) kamera analizini gizli olarak çalıştır
+    // Tam ekran 15 sn Kaza SOS Geri Sayımı
+    val crashAlert = activeCrashAlert
+    if (crashAlert != null) {
+        SosCountdownOverlay(
+            alert = crashAlert,
+            contact = emergencyContact,
+            onCancelCrash = viewModel::cancelCrashAlert,
+            onSendNow = viewModel::dispatchSosNow
+        )
+        return
+    }
+
     if (telemetry.isMonitoringActive && hasCameraPermission && !telemetry.isEngineerOverlayEnabled) {
         DriverCameraView(
             showPreview = false,
@@ -484,8 +541,9 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
         errorMessage = errorMessage,
         onToggleMonitoring = viewModel::toggleMonitoring,
         onToggleEngineerOverlay = viewModel::toggleEngineerOverlay,
-        onRequestCameraPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+        onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
         onTriggerDemoMicroSleep = viewModel::triggerDemoMicroSleep,
+        onTriggerDemoCrash = viewModel::triggerDemoCrash,
         onRecoverFromDemo = viewModel::recoverFromDemo,
         cameraContent = { modifier ->
             DriverCameraView(
@@ -499,47 +557,23 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
     )
 }
 
-@Preview(showBackground = true, backgroundColor = 0xFF000000, name = "Faz 1 Kokpit - Demo")
+@Preview(showBackground = true, backgroundColor = 0xFF000000, name = "Faz 2 Kokpit")
 @Composable
-private fun CockpitPreviewDemo() {
-    GozcuYolTheme {
-        CockpitScreen(
-            telemetry = CockpitTelemetry(isEngineerOverlayEnabled = true),
-            hasCameraPermission = true,
-            errorMessage = null,
-            onToggleMonitoring = {},
-            onToggleEngineerOverlay = {},
-            onRequestCameraPermission = {},
-            onTriggerDemoMicroSleep = {},
-            onRecoverFromDemo = {},
-            cameraContent = {}
-        )
-    }
-}
-
-@Preview(showBackground = true, backgroundColor = 0xFF000000, name = "Faz 1 Kokpit - Kritik Alarm")
-@Composable
-private fun CockpitPreviewCritical() {
+private fun CockpitPreviewPhase2() {
     GozcuYolTheme {
         CockpitScreen(
             telemetry = CockpitTelemetry(
-                state = DrowsinessState.CRITICAL_ALARM,
-                alertReason = AlertReason.MICRO_SLEEP,
-                earValue = 0.10f,
-                perclosPercent = 45,
-                headPitchDeg = -19.5f,
-                fps = 24,
-                inferenceMs = 26,
-                criticalAlarmCount = 1,
-                isMonitoringActive = true,
-                isEngineerOverlayEnabled = true
+                isEngineerOverlayEnabled = true,
+                currentGForce = 1.1f,
+                speedKmh = 72f
             ),
             hasCameraPermission = true,
             errorMessage = null,
             onToggleMonitoring = {},
             onToggleEngineerOverlay = {},
-            onRequestCameraPermission = {},
+            onRequestPermissions = {},
             onTriggerDemoMicroSleep = {},
+            onTriggerDemoCrash = {},
             onRecoverFromDemo = {},
             cameraContent = {}
         )
