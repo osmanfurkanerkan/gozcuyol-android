@@ -62,7 +62,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gozcuyol.app.core.audio.AlertManager
 import com.gozcuyol.app.core.camera.DriverCameraView
 import com.gozcuyol.app.core.sensor.VehicleMotionMonitor
-import com.gozcuyol.app.domain.model.AlertReason
 import com.gozcuyol.app.domain.model.CockpitTelemetry
 import com.gozcuyol.app.domain.model.DrowsinessState
 import com.gozcuyol.app.domain.model.NormalizedPoint
@@ -84,12 +83,15 @@ fun CockpitScreen(
     telemetry: CockpitTelemetry,
     hasCameraPermission: Boolean,
     errorMessage: String?,
+    statusBanner: String?,
     onToggleMonitoring: () -> Unit,
     onToggleEngineerOverlay: () -> Unit,
+    onToggleSunglassesMode: () -> Unit,
     onRequestPermissions: () -> Unit,
     onTriggerDemoMicroSleep: () -> Unit,
     onTriggerDemoCrash: () -> Unit,
     onRecoverFromDemo: () -> Unit,
+    onExportBenchmarkCsv: () -> Unit,
     cameraContent: @Composable (Modifier) -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "alarm_flash")
@@ -109,15 +111,25 @@ fun CockpitScreen(
         DrowsinessState.CRITICAL_ALARM -> flashingRed
     }
 
-    val screenModifier = if (telemetry.state == DrowsinessState.CRITICAL_ALARM && telemetry.isMonitoringActive) {
-        Modifier
-            .fillMaxSize()
-            .background(AmoledBlack)
-            .border(4.dp, flashingRed)
-    } else {
-        Modifier
-            .fillMaxSize()
-            .background(AmoledBlack)
+    // Kritik alarmda yanıp sönen kırmızı çerçeve; karanlıkta gece görüşünü bozmayan 620nm kırmızı kenar ışığı
+    val screenModifier = when {
+        telemetry.state == DrowsinessState.CRITICAL_ALARM && telemetry.isMonitoringActive -> {
+            Modifier
+                .fillMaxSize()
+                .background(AmoledBlack)
+                .border(5.dp, flashingRed)
+        }
+        telemetry.isNightRedGlowActive && telemetry.isMonitoringActive -> {
+            Modifier
+                .fillMaxSize()
+                .background(AmoledBlack)
+                .border(10.dp, NightRedGlow.copy(alpha = 0.85f))
+        }
+        else -> {
+            Modifier
+                .fillMaxSize()
+                .background(AmoledBlack)
+        }
     }
 
     Column(
@@ -128,7 +140,7 @@ fun CockpitScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -143,7 +155,7 @@ fun CockpitScreen(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Faz 2 • ${telemetry.delegateLabel} • ${telemetry.fps} FPS • ${String.format(Locale.US, "%.1fG", telemetry.currentGForce)}",
+                        text = "Faz 3 • ${telemetry.delegateLabel} • ${telemetry.fps}/${telemetry.targetFps} FPS • ${String.format(Locale.US, "%.1f°C", telemetry.batteryTempC)} • %${telemetry.batteryPercent}",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -154,10 +166,47 @@ fun CockpitScreen(
                     onClick = onToggleEngineerOverlay,
                     label = {
                         Text(
-                            if (telemetry.isEngineerOverlayEnabled) "Demo Overlay" else "Sürüş Modu"
+                            if (telemetry.isEngineerOverlayEnabled) "Demo" else "Sürüş"
                         )
                     }
                 )
+            }
+
+            // Hızlı Durum Etiketleri (Güneş Gözlüğü / Gece Işığı / Kara Kutu)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = telemetry.isSunglassesMode,
+                    onClick = onToggleSunglassesMode,
+                    label = {
+                        Text(
+                            if (telemetry.isSunglassesMode) "Güneş Gözlüğü: AÇIK" else "Gözlük Modu",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                )
+                if (telemetry.isNightRedGlowActive) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = NightRedGlow) {
+                        Text(
+                            text = "Gece 620nm",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary
+                        )
+                    }
+                }
+                if (telemetry.isBlackboxActive) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = CockpitCard) {
+                        Text(
+                            text = "Kara Kutu ${telemetry.blackboxBufferedFrames}/30",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SafeGreen
+                        )
+                    }
+                }
             }
 
             Card(
@@ -166,12 +215,22 @@ fun CockpitScreen(
                 colors = CardDefaults.cardColors(containerColor = CockpitCard),
                 border = BorderStroke(2.dp, statusColor)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = if (telemetry.isMonitoringActive) "CANLI DURUM" else "BEKLEMEDE",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary
-                    )
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (telemetry.isMonitoringActive) "CANLI DURUM" else "BEKLEMEDE",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "Termal: ${telemetry.thermalLevel.labelTr}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = telemetry.state.labelTr,
@@ -179,7 +238,7 @@ fun CockpitScreen(
                         fontWeight = FontWeight.ExtraBold,
                         color = statusColor
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = telemetry.alertReason.messageTr,
                         style = MaterialTheme.typography.bodySmall,
@@ -187,7 +246,7 @@ fun CockpitScreen(
                     )
 
                     if (telemetry.isMonitoringActive && telemetry.state == DrowsinessState.CALIBRATING) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         LinearProgressIndicator(
                             progress = { telemetry.calibrationProgress },
                             modifier = Modifier.fillMaxWidth(),
@@ -213,6 +272,21 @@ fun CockpitScreen(
                 }
             }
 
+            if (statusBanner != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = CockpitCard
+                ) {
+                    Text(
+                        text = statusBanner,
+                        modifier = Modifier.padding(10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SafeGreen
+                    )
+                }
+            }
+
             if (telemetry.isEngineerOverlayEnabled) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -226,7 +300,7 @@ fun CockpitScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(200.dp)
+                                .height(190.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(AmoledBlack),
                             contentAlignment = Alignment.Center
@@ -259,7 +333,7 @@ fun CockpitScreen(
                                 }
                                 else -> {
                                     Text(
-                                        text = "Takibi başlattığında CameraX + MediaPipe\nve 50 Hz kaza sensörleri aktif olacak",
+                                        text = "Adaptif 10–24 FPS • Termal Koruma • 50 Hz Kaza\nBaşlat'a bastığında canlı akış başlar",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary
                                     )
@@ -281,8 +355,8 @@ fun CockpitScreen(
                                 value = String.format(Locale.US, "%.1fG", telemetry.currentGForce)
                             )
                             MetricTile(
-                                label = "Hız",
-                                value = "${telemetry.speedKmh.toInt()} km"
+                                label = "Gecikme",
+                                value = "${telemetry.inferenceMs} ms"
                             )
                         }
 
@@ -290,13 +364,12 @@ fun CockpitScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            MetricTile(label = "Esneme", value = "${telemetry.yawnCount}")
-                            MetricTile(label = "Uyarı", value = "${telemetry.warningCount}")
-                            MetricTile(label = "Kritik", value = "${telemetry.criticalAlarmCount}")
-                            MetricTile(label = "Gecikme", value = "${telemetry.inferenceMs} ms")
+                            MetricTile(label = "Ort/P95", value = "${telemetry.benchmarkAvgMs}/${telemetry.benchmarkP95Ms}")
+                            MetricTile(label = "Işık", value = "${telemetry.frameLuma.toInt()}")
+                            MetricTile(label = "Uyarı", value = "${telemetry.warningCount}/${telemetry.criticalAlarmCount}")
+                            MetricTile(label = "Kilitli", value = "${telemetry.lockedIncidentCount}")
                         }
 
-                        // Jüri / Emülatör Test Çubuğu
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -306,7 +379,7 @@ fun CockpitScreen(
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Uyku", style = MaterialTheme.typography.labelMedium)
+                                Text("Uyku", style = MaterialTheme.typography.labelSmall)
                             }
                             OutlinedButton(
                                 onClick = onTriggerDemoCrash,
@@ -314,14 +387,21 @@ fun CockpitScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, CriticalRed)
                             ) {
-                                Text("Kaza 5G", style = MaterialTheme.typography.labelMedium, color = CriticalRed)
+                                Text("Kaza 5G", style = MaterialTheme.typography.labelSmall, color = CriticalRed)
                             }
                             OutlinedButton(
                                 onClick = onRecoverFromDemo,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Normal", style = MaterialTheme.typography.labelMedium)
+                                Text("Normal", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = onExportBenchmarkCsv,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("CSV", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -329,7 +409,7 @@ fun CockpitScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Button(
             onClick = {
@@ -436,6 +516,7 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
     val activeCrashAlert by viewModel.activeCrashAlert.collectAsStateWithLifecycle()
     val emergencyContact by viewModel.emergencyContact.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -474,7 +555,6 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
         )
     }
 
-    // 50 Hz ivmeölçer/jiroskop + GPS + Foreground Service yaşam döngüsü
     DisposableEffect(telemetry.isMonitoringActive) {
         val window = (context as? Activity)?.window
         if (telemetry.isMonitoringActive) {
@@ -514,7 +594,6 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
         }
     }
 
-    // Tam ekran 15 sn Kaza SOS Geri Sayımı
     val crashAlert = activeCrashAlert
     if (crashAlert != null) {
         SosCountdownOverlay(
@@ -529,6 +608,10 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
     if (telemetry.isMonitoringActive && hasCameraPermission && !telemetry.isEngineerOverlayEnabled) {
         DriverCameraView(
             showPreview = false,
+            isLowLightBoostActive = telemetry.isNightRedGlowActive,
+            shouldProcessFrame = viewModel::shouldProcessCameraFrame,
+            shouldCaptureBlackboxFrame = viewModel::shouldCaptureBlackboxFrame,
+            onBlackboxFrameCaptured = viewModel::onBlackboxFrameCaptured,
             onMetricsReady = viewModel::onFaceMetrics,
             onDelegateDetected = viewModel::onDelegateDetected,
             onCameraError = viewModel::onCameraError
@@ -539,16 +622,23 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
         telemetry = telemetry,
         hasCameraPermission = hasCameraPermission,
         errorMessage = errorMessage,
+        statusBanner = statusBanner,
         onToggleMonitoring = viewModel::toggleMonitoring,
         onToggleEngineerOverlay = viewModel::toggleEngineerOverlay,
+        onToggleSunglassesMode = viewModel::toggleSunglassesMode,
         onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
         onTriggerDemoMicroSleep = viewModel::triggerDemoMicroSleep,
         onTriggerDemoCrash = viewModel::triggerDemoCrash,
         onRecoverFromDemo = viewModel::recoverFromDemo,
+        onExportBenchmarkCsv = viewModel::exportBenchmarkCsv,
         cameraContent = { modifier ->
             DriverCameraView(
                 modifier = modifier,
                 showPreview = true,
+                isLowLightBoostActive = telemetry.isNightRedGlowActive,
+                shouldProcessFrame = viewModel::shouldProcessCameraFrame,
+                shouldCaptureBlackboxFrame = viewModel::shouldCaptureBlackboxFrame,
+                onBlackboxFrameCaptured = viewModel::onBlackboxFrameCaptured,
                 onMetricsReady = viewModel::onFaceMetrics,
                 onDelegateDetected = viewModel::onDelegateDetected,
                 onCameraError = viewModel::onCameraError
@@ -557,24 +647,36 @@ fun CockpitRoute(viewModel: CockpitViewModel = viewModel()) {
     )
 }
 
-@Preview(showBackground = true, backgroundColor = 0xFF000000, name = "Faz 2 Kokpit")
+@Preview(showBackground = true, backgroundColor = 0xFF000000, name = "Faz 3 Kokpit - Gece Modu")
 @Composable
-private fun CockpitPreviewPhase2() {
+private fun CockpitPreviewPhase3Night() {
     GozcuYolTheme {
         CockpitScreen(
             telemetry = CockpitTelemetry(
+                isMonitoringActive = true,
                 isEngineerOverlayEnabled = true,
-                currentGForce = 1.1f,
-                speedKmh = 72f
+                isNightRedGlowActive = true,
+                isBlackboxActive = true,
+                blackboxBufferedFrames = 24,
+                fps = 10,
+                targetFps = 10,
+                inferenceMs = 24,
+                benchmarkAvgMs = 26,
+                benchmarkP95Ms = 34,
+                batteryTempC = 33.4f,
+                batteryPercent = 82
             ),
             hasCameraPermission = true,
             errorMessage = null,
+            statusBanner = null,
             onToggleMonitoring = {},
             onToggleEngineerOverlay = {},
+            onToggleSunglassesMode = {},
             onRequestPermissions = {},
             onTriggerDemoMicroSleep = {},
             onTriggerDemoCrash = {},
             onRecoverFromDemo = {},
+            onExportBenchmarkCsv = {},
             cameraContent = {}
         )
     }

@@ -16,6 +16,7 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.gozcuyol.app.domain.model.FaceFrameMetrics
 import com.gozcuyol.app.domain.model.NormalizedPoint
+import java.io.ByteArrayOutputStream
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -84,15 +85,21 @@ class FaceLandmarkerHelper(
         }
     }
 
-    fun detectLiveStream(imageProxy: ImageProxy, isFrontCamera: Boolean) {
+    fun detectLiveStream(
+        imageProxy: ImageProxy,
+        isFrontCamera: Boolean,
+        shouldProcess: (Long) -> Boolean = { true },
+        shouldCaptureBlackboxFrame: (Long) -> Boolean = { false },
+        onBlackboxFrameCaptured: ((Long, ByteArray) -> Unit)? = null
+    ) {
         val landmarker = faceLandmarker
-        if (landmarker == null) {
+        val frameTimeMs = SystemClock.uptimeMillis()
+        if (landmarker == null || !shouldProcess(frameTimeMs)) {
             imageProxy.close()
             return
         }
 
         try {
-            val frameTimeMs = SystemClock.uptimeMillis()
             val rawBitmap = imageProxy.toBitmap()
             val rotation = imageProxy.imageInfo.rotationDegrees
 
@@ -113,6 +120,12 @@ class FaceLandmarkerHelper(
 
             lastFrameLuma = estimateLuma(rotatedBitmap)
             lastFrameStartMs = frameTimeMs
+
+            if (onBlackboxFrameCaptured != null && shouldCaptureBlackboxFrame(frameTimeMs)) {
+                val out = ByteArrayOutputStream()
+                rotatedBitmap.compress(Bitmap.CompressFormat.JPEG, 55, out)
+                onBlackboxFrameCaptured(frameTimeMs, out.toByteArray())
+            }
 
             val mpImage = BitmapImageBuilder(rotatedBitmap).build()
             landmarker.detectAsync(mpImage, frameTimeMs)

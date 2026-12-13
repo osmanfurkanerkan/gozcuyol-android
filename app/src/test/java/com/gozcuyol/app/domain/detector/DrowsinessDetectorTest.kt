@@ -159,4 +159,32 @@ class DrowsinessDetectorTest {
         assertEquals(DrowsinessState.NO_FACE_LOW_LIGHT, result.state)
         assertEquals(AlertReason.NO_FACE_OR_LOW_LIGHT, result.reason)
     }
+
+    @Test
+    fun sunglassesModeIgnoresEyeClosureAndUsesSensitiveHeadDrop() {
+        // Güneş gözlüğü modunda göz kapalı görünse bile yanlış alarm çalmamalı
+        var last = detector.processFrame(
+            FaceFrameMetrics(timestampMs = 4000L, faceDetected = true, ear = 0.08f, eyeBlinkScore = 0.90f, headPitchDeg = 0f),
+            sunglassesMode = true
+        )
+        for (t in 4200L..6000L step 200L) {
+            last = detector.processFrame(
+                FaceFrameMetrics(timestampMs = t, faceDetected = true, ear = 0.08f, eyeBlinkScore = 0.90f, headPitchDeg = 0f),
+                sunglassesMode = true
+            )
+        }
+        assertEquals(DrowsinessState.ATTENTIVE, last.state)
+
+        // Ancak 15 derece baş düşmesi 1 saniye sürerse hassas eşik (14° / 900ms) alarmı tetiklemeli
+        var headDrop = detector.processFrame(
+            FaceFrameMetrics(timestampMs = 7000L, faceDetected = true, ear = 0.08f, headPitchDeg = -15.5f),
+            sunglassesMode = true
+        )
+        headDrop = detector.processFrame(
+            FaceFrameMetrics(timestampMs = 8000L, faceDetected = true, ear = 0.08f, headPitchDeg = -15.5f),
+            sunglassesMode = true
+        )
+        assertEquals(DrowsinessState.CRITICAL_ALARM, headDrop.state)
+        assertEquals(AlertReason.HEAD_DROP, headDrop.reason)
+    }
 }
