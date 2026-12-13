@@ -9,7 +9,9 @@ data class DrivingPreferences(
     val adaptiveFpsEnabled: Boolean = true,
     val nightRedGlowEnabled: Boolean = true,
     val sunglassesModeEnabled: Boolean = false,
-    val blackboxEnabled: Boolean = false
+    val blackboxEnabled: Boolean = false,
+    val autoDimDrivingEnabled: Boolean = true,
+    val safetyDisclaimerAccepted: Boolean = false
 )
 
 class DrivingPreferencesStore(context: Context) {
@@ -26,6 +28,8 @@ class DrivingPreferencesStore(context: Context) {
             .putBoolean(KEY_NIGHT_GLOW, next.nightRedGlowEnabled)
             .putBoolean(KEY_SUNGLASSES, next.sunglassesModeEnabled)
             .putBoolean(KEY_BLACKBOX, next.blackboxEnabled)
+            .putBoolean(KEY_AUTO_DIM, next.autoDimDrivingEnabled)
+            .putBoolean(KEY_DISCLAIMER, next.safetyDisclaimerAccepted)
             .apply()
         _preferences.value = next
     }
@@ -35,7 +39,9 @@ class DrivingPreferencesStore(context: Context) {
             adaptiveFpsEnabled = prefs.getBoolean(KEY_ADAPTIVE_FPS, true),
             nightRedGlowEnabled = prefs.getBoolean(KEY_NIGHT_GLOW, true),
             sunglassesModeEnabled = prefs.getBoolean(KEY_SUNGLASSES, false),
-            blackboxEnabled = prefs.getBoolean(KEY_BLACKBOX, false)
+            blackboxEnabled = prefs.getBoolean(KEY_BLACKBOX, false),
+            autoDimDrivingEnabled = prefs.getBoolean(KEY_AUTO_DIM, true),
+            safetyDisclaimerAccepted = prefs.getBoolean(KEY_DISCLAIMER, false)
         )
     }
 
@@ -45,5 +51,7 @@ class DrivingPreferencesStore(context: Context) {
         private const val KEY_NIGHT_GLOW = "night_red_glow"
         private const val KEY_SUNGLASSES = "sunglasses_mode"
         private const val KEY_BLACKBOX = "blackbox_enabled"
+        private const val KEY_AUTO_DIM = "auto_dim_driving"
+        private const val KEY_DISCLAIMER = "safety_disclaimer_accepted"
     }
 }

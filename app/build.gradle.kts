@@ -13,8 +13,8 @@ android {
         applicationId = "com.gozcuyol.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.5-phase3.5"
+        versionCode = 10
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -39,6 +39,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Yarışma/ideathon cihazlarına doğrudan kurulabilir R8 Release APK;
+            // Play Store yayını öncesi prod keystore.properties ile değiştirilir.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

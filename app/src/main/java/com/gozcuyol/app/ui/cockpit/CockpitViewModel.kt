@@ -96,10 +96,12 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                     it.copy(
                         isSunglassesMode = prefs.sunglassesModeEnabled,
                         isBlackboxActive = prefs.blackboxEnabled,
+                        isAutoDimEnabled = prefs.autoDimDrivingEnabled,
                         targetFps = frameGovernor.targetFpsFor(
                             state = it.state,
                             thermal = it.thermalLevel,
-                            adaptiveEnabled = prefs.adaptiveFpsEnabled
+                            adaptiveEnabled = prefs.adaptiveFpsEnabled,
+                            isLowBatteryEco = it.isLowBatteryEco
                         )
                     )
                 }
@@ -204,7 +206,15 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 thermalLevel = snap.level,
                 batteryTempC = snap.batteryTempC,
                 batteryPercent = snap.batteryPercent,
-                targetFps = frameGovernor.targetFpsFor(DrowsinessState.CALIBRATING, snap.level, prefs.adaptiveFpsEnabled),
+                isCharging = snap.isCharging,
+                isLowBatteryEco = snap.isLowBatteryEco,
+                isAutoDimEnabled = prefs.autoDimDrivingEnabled,
+                targetFps = frameGovernor.targetFpsFor(
+                    DrowsinessState.CALIBRATING,
+                    snap.level,
+                    prefs.adaptiveFpsEnabled,
+                    snap.isLowBatteryEco
+                ),
                 isSunglassesMode = prefs.sunglassesModeEnabled,
                 isBlackboxActive = prefs.blackboxEnabled,
                 blackboxBufferedFrames = 0,
@@ -229,7 +239,14 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                         thermalLevel = latest.level,
                         batteryTempC = latest.batteryTempC,
                         batteryPercent = latest.batteryPercent,
-                        targetFps = frameGovernor.targetFpsFor(it.state, latest.level, curPrefs.adaptiveFpsEnabled)
+                        isCharging = latest.isCharging,
+                        isLowBatteryEco = latest.isLowBatteryEco,
+                        targetFps = frameGovernor.targetFpsFor(
+                            it.state,
+                            latest.level,
+                            curPrefs.adaptiveFpsEnabled,
+                            latest.isLowBatteryEco
+                        )
                     )
                 }
                 delay(5_000L)
@@ -328,12 +345,13 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             nowMs = nowMs,
             state = current.state,
             thermal = current.thermalLevel,
-            adaptiveEnabled = prefs.adaptiveFpsEnabled
+            adaptiveEnabled = prefs.adaptiveFpsEnabled,
+            isLowBatteryEco = current.isLowBatteryEco
         )
     }
 
     fun shouldCaptureBlackboxFrame(nowMs: Long): Boolean {
-        if (!preferencesStore.preferences.value.blackboxEnabled || _telemetry.value.isOnBreak) return false
+        if (!preferencesStore.preferences.value.blackboxEnabled || _telemetry.value.isOnBreak || _telemetry.value.isLowBatteryEco) return false
         return lastBlackboxCaptureMs == 0L || (nowMs - lastBlackboxCaptureMs >= 1_000L)
     }
 
@@ -404,7 +422,12 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             prevGlow
         }
 
-        val targetFps = frameGovernor.targetFpsFor(eval.state, current.thermalLevel, prefs.adaptiveFpsEnabled)
+        val targetFps = frameGovernor.targetFpsFor(
+            eval.state,
+            current.thermalLevel,
+            prefs.adaptiveFpsEnabled,
+            current.isLowBatteryEco
+        )
 
         val updated = current.copy(
             state = eval.state,
