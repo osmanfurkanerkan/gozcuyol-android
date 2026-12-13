@@ -36,7 +36,11 @@ private enum class TopDestination(
 }
 
 @Composable
-fun GozcuYolApp() {
+fun GozcuYolApp(
+    isInPipMode: Boolean = false,
+    onAutoPipEligibleChanged: (Boolean) -> Unit = {},
+    onEnterPipRequested: () -> Unit = {}
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -44,22 +48,24 @@ fun GozcuYolApp() {
     Scaffold(
         containerColor = AmoledBlack,
         bottomBar = {
-            NavigationBar(containerColor = CockpitSurface) {
-                TopDestination.entries.forEach { destination ->
-                    NavigationBarItem(
-                        selected = currentRoute == destination.route,
-                        onClick = {
-                            navController.navigate(destination.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
+            if (!isInPipMode) {
+                NavigationBar(containerColor = CockpitSurface) {
+                    TopDestination.entries.forEach { destination ->
+                        NavigationBarItem(
+                            selected = currentRoute == destination.route,
+                            onClick = {
+                                navController.navigate(destination.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
                                 }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = { Icon(destination.icon, contentDescription = destination.label) },
-                        label = { Text(destination.label) }
-                    )
+                            },
+                            icon = { Icon(destination.icon, contentDescription = destination.label) },
+                            label = { Text(destination.label) }
+                        )
+                    }
                 }
             }
         }
@@ -69,7 +75,13 @@ fun GozcuYolApp() {
             startDestination = TopDestination.COCKPIT.route,
             modifier = Modifier.padding(innerPadding)
         ) {
-            composable(TopDestination.COCKPIT.route) { CockpitRoute() }
+            composable(TopDestination.COCKPIT.route) {
+                CockpitRoute(
+                    isInPipMode = isInPipMode,
+                    onAutoPipEligibleChanged = onAutoPipEligibleChanged,
+                    onEnterPipRequested = onEnterPipRequested
+                )
+            }
             composable(TopDestination.HISTORY.route) { HistoryScreen() }
             composable(TopDestination.SETTINGS.route) { SettingsScreen() }
         }

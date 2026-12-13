@@ -13,8 +13,8 @@ android {
         applicationId = "com.gozcuyol.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.0-phase3"
+        versionCode = 5
+        versionName = "0.3.5-phase3.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

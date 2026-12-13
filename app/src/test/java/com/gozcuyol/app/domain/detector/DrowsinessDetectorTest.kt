@@ -187,4 +187,49 @@ class DrowsinessDetectorTest {
         assertEquals(DrowsinessState.CRITICAL_ALARM, headDrop.state)
         assertEquals(AlertReason.HEAD_DROP, headDrop.reason)
     }
+
+    @Test
+    fun autoDetectsDarkSunglassesFromEyeToCheekLumaRatio() {
+        // Gündüz aydınlıkta göz bölgesi yanağa göre çok karanlıksa (ratio=0.35) 2 sn içinde otomatik aktif olur
+        var eval = detector.processFrame(
+            FaceFrameMetrics(timestampMs = 4000L, faceDetected = true, ear = 0.12f, eyeBlinkScore = 0.85f, frameLuma = 140f, eyeToCheekLumaRatio = 0.35f)
+        )
+        for (t in 4200L..6400L step 200L) {
+            eval = detector.processFrame(
+                FaceFrameMetrics(timestampMs = t, faceDetected = true, ear = 0.12f, eyeBlinkScore = 0.85f, frameLuma = 140f, eyeToCheekLumaRatio = 0.35f)
+            )
+        }
+        assertEquals(true, eval.autoSunglassesActive)
+
+        // Gözlük çıkarılınca (ratio=0.88) 2 sn içinde normale döner
+        for (t in 6600L..9000L step 200L) {
+            eval = detector.processFrame(
+                FaceFrameMetrics(timestampMs = t, faceDetected = true, ear = 0.31f, eyeBlinkScore = 0.08f, frameLuma = 140f, eyeToCheekLumaRatio = 0.88f)
+            )
+        }
+        assertEquals(false, eval.autoSunglassesActive)
+    }
+
+    @Test
+    fun opticalGlassesSingleFrameGlareSpikeIsDampened() {
+        // Göz kırpma skoru düşükken tek karede cam parlamasıyla EAR aniden düşerse alarm vermemeli
+        val glare = detector.processFrame(
+            FaceFrameMetrics(timestampMs = 4000L, faceDetected = true, ear = 0.09f, eyeBlinkScore = 0.10f)
+        )
+        val next = detector.processFrame(
+            FaceFrameMetrics(timestampMs = 4200L, faceDetected = true, ear = 0.31f, eyeBlinkScore = 0.08f)
+        )
+        assertEquals(DrowsinessState.ATTENTIVE, glare.state)
+        assertEquals(DrowsinessState.ATTENTIVE, next.state)
+    }
+
+    @Test
+    fun parkedVehicleSuppressesFalseAlarms() {
+        val parked = detector.processFrame(
+            FaceFrameMetrics(timestampMs = 4000L, faceDetected = false, frameLuma = 10f),
+            isVehicleParked = true
+        )
+        assertEquals(DrowsinessState.PARKED_STANDBY, parked.state)
+        assertEquals(AlertReason.PARKED_STANDBY, parked.reason)
+    }
 }

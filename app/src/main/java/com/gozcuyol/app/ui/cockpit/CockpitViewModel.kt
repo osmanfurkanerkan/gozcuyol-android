@@ -15,6 +15,7 @@ import com.gozcuyol.app.data.local.DrivingPreferencesStore
 import com.gozcuyol.app.data.local.EmergencyContact
 import com.gozcuyol.app.data.local.EmergencyContactStore
 import com.gozcuyol.app.data.local.GozcuYolDatabase
+import com.gozcuyol.app.domain.detector.BreakAdvisor
 import com.gozcuyol.app.domain.detector.CrashDetector
 import com.gozcuyol.app.domain.detector.DrowsinessDetector
 import com.gozcuyol.app.domain.model.ActiveCrashAlert
@@ -40,6 +41,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     private val drowsinessDetector = DrowsinessDetector()
     private val crashDetector = CrashDetector()
+    private val breakAdvisor = BreakAdvisor()
     private val frameGovernor = AdaptiveFrameGovernor()
     private val thermalMonitor = ThermalMonitor(application)
     private val benchmarkLogger = BenchmarkLogger()
@@ -74,6 +76,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var sessionMaxSpeedKmh = 0f
     private var sessionPeakGForce = 1.0f
     private var sessionCrashDetected = false
+    private var continuousDrivingSeconds = 0L
 
     private var fpsWindowStartMs = 0L
     private var framesInWindow = 0
@@ -84,6 +87,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var lastBlackboxCaptureMs = 0L
     private var countdownJob: Job? = null
     private var thermalJob: Job? = null
+    private var sessionClockJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -112,14 +116,59 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun toggleBreakMode() {
+        val current = _telemetry.value
+        if (!current.isMonitoringActive) return
+
+        if (!current.isOnBreak) {
+            // Molaya geç: kamera ve alarmlar durur, mola sayacı başlar, oturum kapanmaz
+            demoSimulationActive = false
+            _statusBanner.value = "Mola başladı — kamera ve alarmlar dinlenmede."
+            _telemetry.update {
+                it.copy(
+                    isOnBreak = true,
+                    state = DrowsinessState.ON_BREAK,
+                    alertReason = AlertReason.ON_BREAK,
+                    breakElapsedSeconds = 0L,
+                    isBreakRecommended = false,
+                    breakRecommendationReason = null,
+                    isNightRedGlowActive = false,
+                    fps = 0,
+                    leftEyeContour = emptyList(),
+                    rightEyeContour = emptyList(),
+                    faceOvalContour = emptyList()
+                )
+            }
+        } else {
+            // Moladan dön: sürekli sürüş sayacı sıfırlanır (mola dinlendirdi), aynı oturum sürer
+            if (current.breakElapsedSeconds >= 60L) {
+                continuousDrivingSeconds = 0L
+            }
+            drowsinessDetector.reset()
+            frameGovernor.reset()
+            _statusBanner.value = "Yola devam ediliyor — 3 sn hızlı kalibrasyon."
+            _telemetry.update {
+                it.copy(
+                    isOnBreak = false,
+                    state = DrowsinessState.CALIBRATING,
+                    alertReason = AlertReason.NONE,
+                    calibrationProgress = 0f,
+                    breakElapsedSeconds = 0L
+                )
+            }
+        }
+    }
+
     private fun startNewSession() {
         drowsinessDetector.reset()
         crashDetector.reset()
+        breakAdvisor.reset()
         frameGovernor.reset()
         benchmarkLogger.clear()
         blackboxBuffer.clearRingBuffer()
         countdownJob?.cancel()
         thermalJob?.cancel()
+        sessionClockJob?.cancel()
         _activeCrashAlert.value = null
         _statusBanner.value = null
         demoSimulationActive = false
@@ -128,6 +177,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         sessionMaxSpeedKmh = 0f
         sessionPeakGForce = 1.0f
         sessionCrashDetected = false
+        continuousDrivingSeconds = 0L
         lastBlackboxCaptureMs = 0L
 
         fpsWindowStartMs = SystemClock.uptimeMillis()
@@ -141,6 +191,13 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         _telemetry.update {
             it.copy(
                 isMonitoringActive = true,
+                isOnBreak = false,
+                isParkedStandby = false,
+                isAutoSunglassesActive = false,
+                breakElapsedSeconds = 0L,
+                drivingElapsedSeconds = 0L,
+                isBreakRecommended = false,
+                breakRecommendationReason = null,
                 state = DrowsinessState.CALIBRATING,
                 alertReason = AlertReason.NONE,
                 calibrationProgress = 0f,
@@ -178,11 +235,39 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 delay(5_000L)
             }
         }
+
+        sessionClockJob = viewModelScope.launch {
+            while (true) {
+                delay(1_000L)
+                val cur = _telemetry.value
+                if (!cur.isMonitoringActive) break
+                if (cur.isOnBreak) {
+                    _telemetry.update { it.copy(breakElapsedSeconds = it.breakElapsedSeconds + 1L) }
+                } else {
+                    continuousDrivingSeconds++
+                    val rec = breakAdvisor.evaluateBreakRecommendation(
+                        continuousDrivingSeconds = continuousDrivingSeconds,
+                        criticalAlarmCount = cur.criticalAlarmCount,
+                        warningCount = cur.warningCount,
+                        yawnCount = cur.yawnCount
+                    )
+                    _telemetry.update {
+                        it.copy(
+                            drivingElapsedSeconds = it.drivingElapsedSeconds + 1L,
+                            isBreakRecommended = rec.isRecommended,
+                            breakRecommendationReason = rec.reasonTr
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun finishCurrentSessionAndSave() {
         val current = _telemetry.value
-        val durationSec = ((System.currentTimeMillis() - sessionStartedEpochMs) / 1000L).coerceAtLeast(1L)
+        val durationSec = current.drivingElapsedSeconds.coerceAtLeast(
+            ((System.currentTimeMillis() - sessionStartedEpochMs) / 1000L).coerceAtLeast(1L)
+        )
         val shouldPersist = durationSec >= 3L ||
             current.criticalAlarmCount > 0 ||
             current.warningCount > 0 ||
@@ -213,6 +298,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
         countdownJob?.cancel()
         thermalJob?.cancel()
+        sessionClockJob?.cancel()
         _activeCrashAlert.value = null
         demoSimulationActive = false
         sessionStartedEpochMs = 0L
@@ -220,6 +306,9 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         _telemetry.update {
             it.copy(
                 isMonitoringActive = false,
+                isOnBreak = false,
+                isParkedStandby = false,
+                isAutoSunglassesActive = false,
                 state = DrowsinessState.ATTENTIVE,
                 alertReason = AlertReason.NONE,
                 isNightRedGlowActive = false,
@@ -233,7 +322,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     fun shouldProcessCameraFrame(nowMs: Long): Boolean {
         val current = _telemetry.value
-        if (!current.isMonitoringActive || demoSimulationActive) return false
+        if (!current.isMonitoringActive || current.isOnBreak || demoSimulationActive) return false
         val prefs = preferencesStore.preferences.value
         return frameGovernor.shouldProcessFrame(
             nowMs = nowMs,
@@ -244,7 +333,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun shouldCaptureBlackboxFrame(nowMs: Long): Boolean {
-        if (!preferencesStore.preferences.value.blackboxEnabled) return false
+        if (!preferencesStore.preferences.value.blackboxEnabled || _telemetry.value.isOnBreak) return false
         return lastBlackboxCaptureMs == 0L || (nowMs - lastBlackboxCaptureMs >= 1_000L)
     }
 
@@ -286,7 +375,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onFaceMetrics(metrics: FaceFrameMetrics) {
-        if (!_telemetry.value.isMonitoringActive || demoSimulationActive) return
+        val current = _telemetry.value
+        if (!current.isMonitoringActive || current.isOnBreak || demoSimulationActive) return
 
         framesInWindow++
         val elapsedFps = metrics.timestampMs - fpsWindowStartMs
@@ -299,11 +389,11 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         val prefs = preferencesStore.preferences.value
         val eval = drowsinessDetector.processFrame(
             metrics = metrics,
-            sunglassesMode = prefs.sunglassesModeEnabled
+            sunglassesMode = prefs.sunglassesModeEnabled,
+            isVehicleParked = current.isParkedStandby
         )
 
-        // Gece kırmızı çerçeve ışığı histerezis filtresi (titremeyi önler: <55 aç, >72 kapat)
-        val prevGlow = _telemetry.value.isNightRedGlowActive
+        val prevGlow = current.isNightRedGlowActive
         val nightGlow = if (!prefs.nightRedGlowEnabled) {
             false
         } else if (!prevGlow && metrics.frameLuma < 55f) {
@@ -314,9 +404,9 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             prevGlow
         }
 
-        val targetFps = frameGovernor.targetFpsFor(eval.state, _telemetry.value.thermalLevel, prefs.adaptiveFpsEnabled)
+        val targetFps = frameGovernor.targetFpsFor(eval.state, current.thermalLevel, prefs.adaptiveFpsEnabled)
 
-        val updated = _telemetry.value.copy(
+        val updated = current.copy(
             state = eval.state,
             alertReason = eval.reason,
             earValue = metrics.ear,
@@ -326,6 +416,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             headPitchDeg = metrics.headPitchDeg,
             headYawDeg = metrics.headYawDeg,
             frameLuma = metrics.frameLuma,
+            eyeToCheekLumaRatio = metrics.eyeToCheekLumaRatio,
+            isAutoSunglassesActive = eval.autoSunglassesActive,
             fps = currentFps,
             targetFps = targetFps,
             inferenceMs = metrics.inferenceMs,
@@ -349,24 +441,32 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onMotionReading(reading: MotionReading) {
-        if (!_telemetry.value.isMonitoringActive) return
+        val current = _telemetry.value
+        if (!current.isMonitoringActive) return
 
         latestLat = reading.latitude ?: latestLat
         latestLng = reading.longitude ?: latestLng
-        val speed = reading.sample.speedKmh ?: _telemetry.value.speedKmh
+        val speed = reading.sample.speedKmh ?: current.speedKmh
         if (speed > sessionMaxSpeedKmh) sessionMaxSpeedKmh = speed
         if (reading.sample.gForce > sessionPeakGForce) sessionPeakGForce = reading.sample.gForce
+
+        val parked = breakAdvisor.updateVehicleMotion(
+            timestampMs = reading.sample.timestampMs,
+            speedKmh = reading.sample.speedKmh,
+            hasValidGps = reading.sample.hasValidGps
+        )
 
         _telemetry.update {
             it.copy(
                 currentGForce = reading.sample.gForce,
                 peakGForce = sessionPeakGForce,
                 speedKmh = speed,
-                hasValidGps = reading.sample.hasValidGps
+                hasValidGps = reading.sample.hasValidGps,
+                isParkedStandby = parked
             )
         }
 
-        if (_activeCrashAlert.value != null) return
+        if (_activeCrashAlert.value != null || current.isOnBreak) return
 
         val eval = crashDetector.processSample(reading.sample)
         if (eval.status == CrashStatus.CRASH_CONFIRMED) {
@@ -414,7 +514,6 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         val lat = latestLat ?: if (isSimulated) 41.0082 else null
         val lng = latestLng ?: if (isSimulated) 28.9784 else null
 
-        // Opsiyonel Kara Kutu aktifse son 30 kare + telemetri JSON'unu atomik kilitle
         if (preferencesStore.preferences.value.blackboxEnabled || blackboxBuffer.bufferedFrameCount() > 0) {
             val metadataJson = String.format(
                 Locale.US,
@@ -518,6 +617,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
         val updated = _telemetry.value.copy(
             isMonitoringActive = true,
+            isOnBreak = false,
             state = eval.state,
             alertReason = eval.reason,
             earValue = 0.10f,
@@ -546,6 +646,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         drowsinessDetector.reset()
         _telemetry.update {
             it.copy(
+                isOnBreak = false,
                 state = DrowsinessState.ATTENTIVE,
                 alertReason = AlertReason.NONE,
                 earValue = 0.31f,

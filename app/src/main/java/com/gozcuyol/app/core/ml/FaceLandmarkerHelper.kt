@@ -35,6 +35,8 @@ class FaceLandmarkerHelper(
     private var lastFrameStartMs: Long = 0L
     @Volatile
     private var lastFrameLuma: Float = 128f
+    @Volatile
+    private var lastRotatedBitmap: Bitmap? = null
 
     var activeDelegateLabel: String = "CPU"
         private set
@@ -119,6 +121,7 @@ class FaceLandmarkerHelper(
             )
 
             lastFrameLuma = estimateLuma(rotatedBitmap)
+            lastRotatedBitmap = rotatedBitmap
             lastFrameStartMs = frameTimeMs
 
             if (onBlackboxFrameCaptured != null && shouldCaptureBlackboxFrame(frameTimeMs)) {
@@ -172,6 +175,7 @@ class FaceLandmarkerHelper(
         val smileScore = ((blendshapes["mouthSmileLeft"] ?: 0f) + (blendshapes["mouthSmileRight"] ?: 0f)) / 2f
 
         val (pitchDeg, yawDeg) = extractPitchYawDeg(result)
+        val eyeToCheekRatio = computeEyeToCheekLumaRatio(lastRotatedBitmap, face)
 
         val leftEyeContour = extractPoints(face, LEFT_EYE_CONTOUR_INDICES)
         val rightEyeContour = extractPoints(face, RIGHT_EYE_CONTOUR_INDICES)
@@ -188,6 +192,7 @@ class FaceLandmarkerHelper(
                 headPitchDeg = pitchDeg,
                 headYawDeg = yawDeg,
                 frameLuma = lastFrameLuma,
+                eyeToCheekLumaRatio = eyeToCheekRatio,
                 inferenceMs = inferenceMs,
                 leftEyeContour = leftEyeContour,
                 rightEyeContour = rightEyeContour,
@@ -237,6 +242,45 @@ class FaceLandmarkerHelper(
         return Math.toDegrees(pitchRad).toFloat() to Math.toDegrees(yawRad).toFloat()
     }
 
+    private fun computeEyeToCheekLumaRatio(
+        bitmap: Bitmap?,
+        face: List<NormalizedLandmark>
+    ): Float {
+        if (bitmap == null || bitmap.isRecycled || face.size < 400) return 1.0f
+        return try {
+            val eyeLuma = averageLandmarkPatchLuma(bitmap, face, EYE_SAMPLE_INDICES)
+            val cheekLuma = averageLandmarkPatchLuma(bitmap, face, CHEEK_FOREHEAD_SAMPLE_INDICES)
+            (eyeLuma / cheekLuma.coerceAtLeast(15f)).coerceIn(0.05f, 2.0f)
+        } catch (_: Throwable) {
+            1.0f
+        }
+    }
+
+    private fun averageLandmarkPatchLuma(
+        bitmap: Bitmap,
+        face: List<NormalizedLandmark>,
+        indices: IntArray
+    ): Float {
+        var sum = 0.0
+        var count = 0
+        for (idx in indices) {
+            val lm = face.getOrNull(idx) ?: continue
+            val cx = (lm.x() * bitmap.width).toInt().coerceIn(2, (bitmap.width - 3).coerceAtLeast(2))
+            val cy = (lm.y() * bitmap.height).toInt().coerceIn(2, (bitmap.height - 3).coerceAtLeast(2))
+            for (dy in -2..2 step 2) {
+                for (dx in -2..2 step 2) {
+                    val pixel = bitmap.getPixel(cx + dx, cy + dy)
+                    val r = (pixel shr 16) and 0xFF
+                    val g = (pixel shr 8) and 0xFF
+                    val b = pixel and 0xFF
+                    sum += (0.299 * r + 0.587 * g + 0.114 * b)
+                    count++
+                }
+            }
+        }
+        return if (count == 0) 128f else (sum / count).toFloat()
+    }
+
     private fun estimateLuma(bitmap: Bitmap): Float {
         val stepX = (bitmap.width / 16).coerceAtLeast(1)
         val stepY = (bitmap.height / 16).coerceAtLeast(1)
@@ -265,6 +309,7 @@ class FaceLandmarkerHelper(
         } catch (_: Throwable) {
         }
         faceLandmarker = null
+        lastRotatedBitmap = null
     }
 
     companion object {
@@ -273,6 +318,8 @@ class FaceLandmarkerHelper(
 
         private val LEFT_EYE_EAR_INDICES = intArrayOf(33, 160, 158, 133, 153, 144)
         private val RIGHT_EYE_EAR_INDICES = intArrayOf(362, 385, 387, 263, 373, 380)
+        private val EYE_SAMPLE_INDICES = intArrayOf(159, 145, 386, 374)
+        private val CHEEK_FOREHEAD_SAMPLE_INDICES = intArrayOf(10, 50, 280, 151)
 
         private val LEFT_EYE_CONTOUR_INDICES = intArrayOf(
             33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7
