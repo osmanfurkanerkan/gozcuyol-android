@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gozcuyol.app.BuildConfig
+import com.gozcuyol.app.data.local.DrivingPreferencesStore
 import com.gozcuyol.app.data.local.EmergencyContactStore
 import com.gozcuyol.app.ui.theme.AmoledBlack
 import com.gozcuyol.app.ui.theme.CockpitCard
@@ -54,7 +55,9 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val store = remember { EmergencyContactStore(context) }
+    val prefsStore = remember { DrivingPreferencesStore(context) }
     val savedContact by store.contact.collectAsStateWithLifecycle()
+    val drivingPrefs by prefsStore.preferences.collectAsStateWithLifecycle()
 
     var nameInput by remember(savedContact.name) { mutableStateOf(savedContact.name) }
     var phoneInput by remember(savedContact.phone) { mutableStateOf(savedContact.phone) }
@@ -179,6 +182,52 @@ fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Performans, Gece & Kara Kutu (Faz 3)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+
+                PreferenceToggleRow(
+                    title = "Adaptif FPS (10–24 FPS) & Termal Koruma",
+                    subtitle = "Uyanıkken 10 FPS'e inip pil ve ısınmayı ~%55 azaltır",
+                    checked = drivingPrefs.adaptiveFpsEnabled,
+                    onCheckedChange = { enabled -> prefsStore.update { it.copy(adaptiveFpsEnabled = enabled) } }
+                )
+
+                PreferenceToggleRow(
+                    title = "Gece Kırmızı Çerçeve Işığı (620 nm)",
+                    subtitle = "Karanlık kabinde gece görüşünü bozmadan ön kamerayı destekler",
+                    checked = drivingPrefs.nightRedGlowEnabled,
+                    onCheckedChange = { enabled -> prefsStore.update { it.copy(nightRedGlowEnabled = enabled) } }
+                )
+
+                PreferenceToggleRow(
+                    title = "Güneş Gözlüğü Fallback Modu",
+                    subtitle = "Göz takibi yerine hassas baş düşmesi (14°) + esneme moduna geçer",
+                    checked = drivingPrefs.sunglassesModeEnabled,
+                    onCheckedChange = { enabled -> prefsStore.update { it.copy(sunglassesModeEnabled = enabled) } }
+                )
+
+                PreferenceToggleRow(
+                    title = "Crash-Safe 30 sn Kara Kutu Tamponu",
+                    subtitle = "1 Hz döngüsel kare (<1.5 MB); kaza anında JSON ile atomik kilitler",
+                    checked = drivingPrefs.blackboxEnabled,
+                    onCheckedChange = { enabled -> prefsStore.update { it.copy(blackboxEnabled = enabled) } }
+                )
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CockpitCard)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
@@ -218,6 +267,26 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PreferenceToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

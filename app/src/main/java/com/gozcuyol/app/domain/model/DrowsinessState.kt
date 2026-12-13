@@ -1,5 +1,7 @@
 package com.gozcuyol.app.domain.model
 
+import com.gozcuyol.app.domain.performance.ThermalLevel
+
 enum class DrowsinessState(val labelTr: String) {
     CALIBRATING("Kalibrasyon (3 sn)"),
     ATTENTIVE("Dikkatli Sürüş"),
@@ -61,7 +63,19 @@ data class CockpitTelemetry(
     val headYawDeg: Float = 0f,
     val frameLuma: Float = 128f,
     val fps: Int = 0,
+    val targetFps: Int = 10,
     val inferenceMs: Int = 0,
+    val thermalLevel: ThermalLevel = ThermalLevel.NOMINAL,
+    val batteryTempC: Float = 30.0f,
+    val batteryPercent: Int = 100,
+    val isNightRedGlowActive: Boolean = false,
+    val isSunglassesMode: Boolean = false,
+    val isBlackboxActive: Boolean = false,
+    val blackboxBufferedFrames: Int = 0,
+    val lockedIncidentCount: Int = 0,
+    val benchmarkSampleCount: Int = 0,
+    val benchmarkAvgMs: Int = 0,
+    val benchmarkP95Ms: Int = 0,
     val currentGForce: Float = 1.0f,
     val peakGForce: Float = 1.0f,
     val speedKmh: Float = 0f,
