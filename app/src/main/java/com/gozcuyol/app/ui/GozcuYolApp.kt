@@ -12,15 +12,20 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.gozcuyol.app.data.local.DrivingPreferencesStore
 import com.gozcuyol.app.ui.cockpit.CockpitRoute
 import com.gozcuyol.app.ui.history.HistoryScreen
+import com.gozcuyol.app.ui.onboarding.SafetyOnboardingScreen
 import com.gozcuyol.app.ui.settings.SettingsScreen
 import com.gozcuyol.app.ui.theme.AmoledBlack
 import com.gozcuyol.app.ui.theme.CockpitSurface
@@ -41,6 +46,19 @@ fun GozcuYolApp(
     onAutoPipEligibleChanged: (Boolean) -> Unit = {},
     onEnterPipRequested: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val prefsStore = remember { DrivingPreferencesStore(context) }
+    val prefs by prefsStore.preferences.collectAsStateWithLifecycle()
+
+    if (!prefs.safetyDisclaimerAccepted && !isInPipMode) {
+        SafetyOnboardingScreen(
+            onAccept = {
+                prefsStore.update { it.copy(safetyDisclaimerAccepted = true) }
+            }
+        )
+        return
+    }
+
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route

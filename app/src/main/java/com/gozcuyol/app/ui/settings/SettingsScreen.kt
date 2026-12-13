@@ -193,9 +193,16 @@ fun SettingsScreen(
 
                 PreferenceToggleRow(
                     title = "Adaptif FPS (10–24 FPS) & Termal Koruma",
-                    subtitle = "Uyanıkken 10 FPS'e inip pil ve ısınmayı ~%55 azaltır",
+                    subtitle = "Uyanıkken 10 FPS (düşük pilde 6 FPS) ile pil ve ısınmayı azaltır",
                     checked = drivingPrefs.adaptiveFpsEnabled,
                     onCheckedChange = { enabled -> prefsStore.update { it.copy(adaptiveFpsEnabled = enabled) } }
+                )
+
+                PreferenceToggleRow(
+                    title = "Sürüş Modunda Otomatik Ekran Karartma",
+                    subtitle = "Sürüş Modu'nda parlaklığı %10'a indirir, alarm anında anında açar",
+                    checked = drivingPrefs.autoDimDrivingEnabled,
+                    onCheckedChange = { enabled -> prefsStore.update { it.copy(autoDimDrivingEnabled = enabled) } }
                 )
 
                 PreferenceToggleRow(

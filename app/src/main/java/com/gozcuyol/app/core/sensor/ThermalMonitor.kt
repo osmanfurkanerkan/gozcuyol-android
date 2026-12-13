@@ -11,11 +11,14 @@ import com.gozcuyol.app.domain.performance.ThermalLevel
 data class ThermalSnapshot(
     val level: ThermalLevel,
     val batteryTempC: Float,
-    val batteryPercent: Int
+    val batteryPercent: Int,
+    val isCharging: Boolean,
+    val isLowBatteryEco: Boolean
 )
 
 /**
- * Cihaz termal durumunu (PowerManager API 29+ ve pil sıcaklığı fallback'i) ve pil yüzdesini okur.
+ * Cihaz termal durumunu (PowerManager + pil °C), pil yüzdesini ve şarj durumunu okur.
+ * Şarjda değilken pil <= %20 olduğunda otomatik Eko Koruma bayrağını üretir.
  */
 class ThermalMonitor(context: Context) {
 
@@ -30,6 +33,10 @@ class ThermalMonitor(context: Context) {
         val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val batteryPct = if (level >= 0 && scale > 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else 100
+
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
 
         val osThermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
             when (powerManager.currentThermalStatus) {
@@ -54,7 +61,9 @@ class ThermalMonitor(context: Context) {
         return ThermalSnapshot(
             level = effectiveLevel,
             batteryTempC = tempC,
-            batteryPercent = batteryPct
+            batteryPercent = batteryPct,
+            isCharging = isCharging,
+            isLowBatteryEco = !isCharging && batteryPct <= 20
         )
     }
 }
