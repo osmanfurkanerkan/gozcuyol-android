@@ -43,6 +43,8 @@ class AdaptiveFrameGovernor {
             DrowsinessState.CALIBRATING -> 24
             DrowsinessState.ATTENTIVE -> 10
             DrowsinessState.NO_FACE_LOW_LIGHT -> 6
+            DrowsinessState.PARKED_STANDBY -> 4
+            DrowsinessState.ON_BREAK -> 1
         }
 
         return when (thermal) {
