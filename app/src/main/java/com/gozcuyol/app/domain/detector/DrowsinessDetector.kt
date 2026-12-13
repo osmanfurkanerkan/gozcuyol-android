@@ -14,6 +14,8 @@ data class DrowsinessConfig(
     val perclosCriticalThreshold: Float = 0.38f,
     val headDropDeltaDeg: Float = 18f,
     val headDropDurationMs: Long = 1_200L,
+    val sunglassesHeadDropDeltaDeg: Float = 14f,
+    val sunglassesHeadDropDurationMs: Long = 900L,
     val yawnJawThreshold: Float = 0.52f,
     val yawnMinDurationMs: Long = 1_100L,
     val yawnWarningCount: Int = 3,
@@ -82,7 +84,10 @@ class DrowsinessDetector(
         criticalAlarmCount = 0
     }
 
-    fun processFrame(metrics: FaceFrameMetrics): DrowsinessEvaluation {
+    fun processFrame(
+        metrics: FaceFrameMetrics,
+        sunglassesMode: Boolean = false
+    ): DrowsinessEvaluation {
         val now = metrics.timestampMs
 
         // 1. Yüz yok veya aşırı karanlık kontrolü
@@ -121,10 +126,14 @@ class DrowsinessDetector(
             }
         }
 
-        // 3. Göz kapalılığı tespiti (Gülümseme yanlış alarm filtresi dahil)
+        // 3. Göz kapalılığı tespiti (Gülümseme filtresi + Güneş gözlüğü fallback)
         val dynamicEarThreshold = earBase * 0.68f
         val isSmiling = metrics.smileScore > 0.50f
-        val eyesClosed = if (isSmiling) {
+        val eyesClosed = if (sunglassesMode) {
+            // Standart ön kamerada IR olmadığı için koyu güneş gözlüğü altında göz tahmini devre dışı bırakılır;
+            // sistem otomatik olarak baş düşmesi (Pitch) + esneme (MAR) ağırlıklı moda geçer.
+            false
+        } else if (isSmiling) {
             metrics.eyeBlinkScore >= 0.72f && metrics.ear < dynamicEarThreshold * 0.85f
         } else {
             metrics.eyeBlinkScore >= 0.55f || metrics.ear < dynamicEarThreshold
@@ -145,8 +154,10 @@ class DrowsinessDetector(
         }
         val eyesClosedDuration = eyesClosedSinceMs?.let { now - it } ?: 0L
 
-        // 4. Baş düşmesi (Head Pitch) takibi
-        val isHeadDropped = (pitchBase - metrics.headPitchDeg) >= config.headDropDeltaDeg
+        // 4. Baş düşmesi (Head Pitch) takibi — Güneş gözlüğü modunda daha hassas eşik!
+        val effectiveHeadDropDelta = if (sunglassesMode) config.sunglassesHeadDropDeltaDeg else config.headDropDeltaDeg
+        val effectiveHeadDropDuration = if (sunglassesMode) config.sunglassesHeadDropDurationMs else config.headDropDurationMs
+        val isHeadDropped = (pitchBase - metrics.headPitchDeg) >= effectiveHeadDropDelta
         if (isHeadDropped) {
             if (headDroppedSinceMs == null) headDroppedSinceMs = now
         } else {
@@ -185,7 +196,7 @@ class DrowsinessDetector(
         val perclosRatio = computePerclosRatio(now)
         val isMicroSleep = eyesClosedDuration >= config.microSleepDurationMs
         val isPerclosCritical = perclosRatio >= config.perclosCriticalThreshold
-        val isHeadDropCritical = headDroppedDuration >= config.headDropDurationMs
+        val isHeadDropCritical = headDroppedDuration >= effectiveHeadDropDuration
         val isFrequentYawning = yawnTimestamps.size >= config.yawnWarningCount
         val isDistracted = lookingAwayDuration >= config.lookingAwayDurationMs
 
