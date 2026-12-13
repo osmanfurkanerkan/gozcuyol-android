@@ -24,12 +24,22 @@ data class DrowsinessConfig(
     val lookingAwayDurationMs: Long = 2_500L,
     val noFaceDurationMs: Long = 3_000L,
     val lowLightLumaThreshold: Float = 28f,
-    val recoveryOpenDurationMs: Long = 1_000L
+    val recoveryOpenDurationMs: Long = 1_000L,
+    // Faz 3.5: Optik gözlük parlama EMA filtresi & Otomatik güneş gözlüğü kontrast eşikleri
+    val emaAlphaNormal: Float = 0.65f,
+    val emaAlphaGlareSpike: Float = 0.15f,
+    val glareSpikeEarJump: Float = 0.16f,
+    val autoSunglassesMinDayLuma: Float = 75f,
+    val autoSunglassesEnterRatio: Float = 0.48f,
+    val autoSunglassesExitRatio: Float = 0.62f,
+    val autoSunglassesConfirmMs: Long = 2_000L
 )
 
 /**
  * Saf Kotlin yorgunluk ve dikkat dağınıklığı durum makinesi.
- * Android SDK bağımlılığı olmadan deterministik zaman damgalarıyla %100 birim test edilebilir.
+ * - Optik gözlük cam parlamalarına karşı EMA + spike sönümleme
+ * - Gündüz göz/yanak parlaklık oranından otomatik güneş gözlüğü algılama
+ * - Park / kırmızı ışık duruşunda yanlış alarm susturma
  */
 class DrowsinessDetector(
     private val config: DrowsinessConfig = DrowsinessConfig()
@@ -42,6 +52,13 @@ class DrowsinessDetector(
     private val calibrationPitchSamples = mutableListOf<Float>()
     private var earBase: Float = 0.30f
     private var pitchBase: Float = 0f
+
+    private var smoothedEar: Float? = null
+    private var smoothedBlink: Float? = null
+
+    private var darkEyesSinceMs: Long? = null
+    private var clearEyesSinceMs: Long? = null
+    private var autoSunglassesActive: Boolean = false
 
     private val perclosSamples = ArrayDeque<EyeSample>()
     private val yawnTimestamps = ArrayDeque<Long>()
@@ -68,6 +85,11 @@ class DrowsinessDetector(
         calibrationPitchSamples.clear()
         earBase = 0.30f
         pitchBase = 0f
+        smoothedEar = null
+        smoothedBlink = null
+        darkEyesSinceMs = null
+        clearEyesSinceMs = null
+        autoSunglassesActive = false
         perclosSamples.clear()
         yawnTimestamps.clear()
         eyesClosedSinceMs = null
@@ -86,9 +108,21 @@ class DrowsinessDetector(
 
     fun processFrame(
         metrics: FaceFrameMetrics,
-        sunglassesMode: Boolean = false
+        sunglassesMode: Boolean = false,
+        isVehicleParked: Boolean = false
     ): DrowsinessEvaluation {
         val now = metrics.timestampMs
+
+        // 0. Araç GPS ile kanıtlı şekilde duruyorsa (kırmızı ışık / benzinlik) yanlış alarmları sustur
+        if (isVehicleParked) {
+            eyesClosedSinceMs = null
+            headDroppedSinceMs = null
+            lookingAwaySinceMs = null
+            noFaceSinceMs = null
+            currentState = DrowsinessState.PARKED_STANDBY
+            currentReason = AlertReason.PARKED_STANDBY
+            return buildEvaluation(now)
+        }
 
         // 1. Yüz yok veya aşırı karanlık kontrolü
         if (!metrics.faceDetected || metrics.frameLuma < config.lowLightLumaThreshold) {
@@ -101,11 +135,39 @@ class DrowsinessDetector(
         }
         noFaceSinceMs = null
 
-        // 2. Kişiye özel 3 saniyelik kalibrasyon
+        // 1.5 Optik gözlük far parlamasına (glare) karşı EMA + ani sıçrama sönümleme
+        val prevEar = smoothedEar
+        val prevBlink = smoothedBlink
+        val earVal = if (prevEar == null) {
+            metrics.ear
+        } else {
+            val earJump = abs(metrics.ear - prevEar)
+            val blinkJump = abs(metrics.eyeBlinkScore - (prevBlink ?: metrics.eyeBlinkScore))
+            // Göz kırpma skoru değişmezken tek karelik ani EAR sıçraması -> optik gözlük cam parlaması
+            val alpha = if (earJump > config.glareSpikeEarJump && blinkJump < 0.20f) {
+                config.emaAlphaGlareSpike
+            } else {
+                config.emaAlphaNormal
+            }
+            prevEar + alpha * (metrics.ear - prevEar)
+        }
+        val blinkVal = if (prevBlink == null) {
+            metrics.eyeBlinkScore
+        } else {
+            prevBlink + config.emaAlphaNormal * (metrics.eyeBlinkScore - prevBlink)
+        }
+        smoothedEar = earVal
+        smoothedBlink = blinkVal
+
+        // 1.6 Otomatik güneş gözlüğü / koyu cam algılama (gündüz göz/yanak parlaklık oranı)
+        updateAutoSunglasses(now, metrics.frameLuma, metrics.eyeToCheekLumaRatio)
+        val effectiveSunglasses = sunglassesMode || autoSunglassesActive
+
+        // 2. Kişiye özel 3 saniyelik kalibrasyon (optik gözlük çerçevesini doğal tabana oturtur)
         if (!isCalibrated) {
             if (calibrationStartMs == null) calibrationStartMs = now
-            if (metrics.eyeBlinkScore < 0.35f && metrics.ear > 0.14f) {
-                calibrationEarSamples.add(metrics.ear)
+            if (blinkVal < 0.35f && earVal > 0.14f) {
+                calibrationEarSamples.add(earVal)
                 calibrationPitchSamples.add(metrics.headPitchDeg)
             }
             val elapsed = now - (calibrationStartMs ?: now)
@@ -118,7 +180,7 @@ class DrowsinessDetector(
                 }
                 isCalibrated = true
                 currentState = DrowsinessState.ATTENTIVE
-                currentReason = AlertReason.NONE
+                currentReason = if (effectiveSunglasses) AlertReason.SUNGLASSES_AUTO else AlertReason.NONE
             } else {
                 currentState = DrowsinessState.CALIBRATING
                 currentReason = AlertReason.NONE
@@ -126,26 +188,22 @@ class DrowsinessDetector(
             }
         }
 
-        // 3. Göz kapalılığı tespiti (Gülümseme filtresi + Güneş gözlüğü fallback)
+        // 3. Göz kapalılığı tespiti (Gülümseme filtresi + Manuel/Otomatik Güneş gözlüğü fallback)
         val dynamicEarThreshold = earBase * 0.68f
         val isSmiling = metrics.smileScore > 0.50f
-        val eyesClosed = if (sunglassesMode) {
-            // Standart ön kamerada IR olmadığı için koyu güneş gözlüğü altında göz tahmini devre dışı bırakılır;
-            // sistem otomatik olarak baş düşmesi (Pitch) + esneme (MAR) ağırlıklı moda geçer.
+        val eyesClosed = if (effectiveSunglasses) {
             false
         } else if (isSmiling) {
-            metrics.eyeBlinkScore >= 0.72f && metrics.ear < dynamicEarThreshold * 0.85f
+            blinkVal >= 0.72f && earVal < dynamicEarThreshold * 0.85f
         } else {
-            metrics.eyeBlinkScore >= 0.55f || metrics.ear < dynamicEarThreshold
+            blinkVal >= 0.55f || earVal < dynamicEarThreshold
         }
 
-        // PERCLOS kayan penceresini güncelle
         perclosSamples.addLast(EyeSample(now, eyesClosed))
         while (perclosSamples.isNotEmpty() && now - perclosSamples.first().timestampMs > config.perclosWindowMs) {
             perclosSamples.removeFirst()
         }
 
-        // Sürekli göz kapalılığı takibi
         if (eyesClosed) {
             if (eyesClosedSinceMs == null) eyesClosedSinceMs = now
             recoveryOpenSinceMs = null
@@ -154,9 +212,9 @@ class DrowsinessDetector(
         }
         val eyesClosedDuration = eyesClosedSinceMs?.let { now - it } ?: 0L
 
-        // 4. Baş düşmesi (Head Pitch) takibi — Güneş gözlüğü modunda daha hassas eşik!
-        val effectiveHeadDropDelta = if (sunglassesMode) config.sunglassesHeadDropDeltaDeg else config.headDropDeltaDeg
-        val effectiveHeadDropDuration = if (sunglassesMode) config.sunglassesHeadDropDurationMs else config.headDropDurationMs
+        // 4. Baş düşmesi (Head Pitch) takibi — Güneş gözlüğünde daha hassas eşik (14° / 900 ms)
+        val effectiveHeadDropDelta = if (effectiveSunglasses) config.sunglassesHeadDropDeltaDeg else config.headDropDeltaDeg
+        val effectiveHeadDropDuration = if (effectiveSunglasses) config.sunglassesHeadDropDurationMs else config.headDropDurationMs
         val isHeadDropped = (pitchBase - metrics.headPitchDeg) >= effectiveHeadDropDelta
         if (isHeadDropped) {
             if (headDroppedSinceMs == null) headDroppedSinceMs = now
@@ -192,7 +250,7 @@ class DrowsinessDetector(
             yawnTimestamps.removeFirst()
         }
 
-        // 7. Durum Makinesi Kararı (Öncelik: Kritik > Uyarı > Toparlanma > Dikkatli)
+        // 7. Durum Makinesi Kararı
         val perclosRatio = computePerclosRatio(now)
         val isMicroSleep = eyesClosedDuration >= config.microSleepDurationMs
         val isPerclosCritical = perclosRatio >= config.perclosCriticalThreshold
@@ -205,11 +263,11 @@ class DrowsinessDetector(
             isHeadDropCritical -> transitionTo(DrowsinessState.CRITICAL_ALARM, AlertReason.HEAD_DROP)
             isPerclosCritical -> transitionTo(DrowsinessState.CRITICAL_ALARM, AlertReason.PERCLOS_HIGH)
             currentState == DrowsinessState.CRITICAL_ALARM -> {
-                // Alarmda titreşimi önlemek için 1 sn kesintisiz açık göz + dik baş bekle
                 if (!eyesClosed && !isHeadDropped) {
                     if (recoveryOpenSinceMs == null) recoveryOpenSinceMs = now
                     if (now - (recoveryOpenSinceMs ?: now) >= config.recoveryOpenDurationMs) {
-                        transitionTo(DrowsinessState.ATTENTIVE, AlertReason.NONE)
+                        val normalReason = if (effectiveSunglasses) AlertReason.SUNGLASSES_AUTO else AlertReason.NONE
+                        transitionTo(DrowsinessState.ATTENTIVE, normalReason)
                         recoveryOpenSinceMs = null
                     }
                 } else {
@@ -218,10 +276,43 @@ class DrowsinessDetector(
             }
             isDistracted -> transitionTo(DrowsinessState.WARNING_L1, AlertReason.LOOKING_AWAY)
             isFrequentYawning -> transitionTo(DrowsinessState.WARNING_L1, AlertReason.FREQUENT_YAWNING)
-            else -> transitionTo(DrowsinessState.ATTENTIVE, AlertReason.NONE)
+            else -> {
+                val normalReason = if (effectiveSunglasses) AlertReason.SUNGLASSES_AUTO else AlertReason.NONE
+                transitionTo(DrowsinessState.ATTENTIVE, normalReason)
+            }
         }
 
         return buildEvaluation(now, 1f)
+    }
+
+    private fun updateAutoSunglasses(now: Long, frameLuma: Float, eyeToCheekRatio: Float) {
+        if (frameLuma < config.autoSunglassesMinDayLuma) {
+            // Gece/loş ortamda otomatik güneş gözlüğü tetikleme
+            darkEyesSinceMs = null
+            return
+        }
+
+        if (!autoSunglassesActive) {
+            if (eyeToCheekRatio < config.autoSunglassesEnterRatio) {
+                if (darkEyesSinceMs == null) darkEyesSinceMs = now
+                if (now - (darkEyesSinceMs ?: now) >= config.autoSunglassesConfirmMs) {
+                    autoSunglassesActive = true
+                    clearEyesSinceMs = null
+                }
+            } else {
+                darkEyesSinceMs = null
+            }
+        } else {
+            if (eyeToCheekRatio > config.autoSunglassesExitRatio) {
+                if (clearEyesSinceMs == null) clearEyesSinceMs = now
+                if (now - (clearEyesSinceMs ?: now) >= config.autoSunglassesConfirmMs) {
+                    autoSunglassesActive = false
+                    darkEyesSinceMs = null
+                }
+            } else {
+                clearEyesSinceMs = null
+            }
+        }
     }
 
     private fun transitionTo(nextState: DrowsinessState, reason: AlertReason) {
@@ -244,7 +335,10 @@ class DrowsinessDetector(
         return closedCount.toFloat() / perclosSamples.size.toFloat()
     }
 
-    private fun buildEvaluation(now: Long, calibrationProgress: Float = if (isCalibrated) 1f else 0f): DrowsinessEvaluation {
+    private fun buildEvaluation(
+        now: Long,
+        calibrationProgress: Float = if (isCalibrated) 1f else 0f
+    ): DrowsinessEvaluation {
         val perclosPercent = (computePerclosRatio(now) * 100f).toInt().coerceIn(0, 100)
         return DrowsinessEvaluation(
             state = currentState,
@@ -252,6 +346,7 @@ class DrowsinessDetector(
             perclosPercent = perclosPercent,
             calibrationProgress = calibrationProgress,
             calibratedEarBase = earBase,
+            autoSunglassesActive = autoSunglassesActive,
             yawnCount = yawnCount,
             warningCount = warningCount,
             criticalAlarmCount = criticalAlarmCount

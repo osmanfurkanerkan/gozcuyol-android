@@ -7,7 +7,9 @@ enum class DrowsinessState(val labelTr: String) {
     ATTENTIVE("Dikkatli Sürüş"),
     WARNING_L1("Yorgunluk Belirtisi"),
     CRITICAL_ALARM("KRİTİK UYKU ALARMI"),
-    NO_FACE_LOW_LIGHT("Yüz / Işık Yetersiz")
+    NO_FACE_LOW_LIGHT("Yüz / Işık Yetersiz"),
+    ON_BREAK("Molada (Dinlenme)"),
+    PARKED_STANDBY("Araç Duruyor (Beklemede)")
 }
 
 enum class AlertReason(val messageTr: String) {
@@ -17,7 +19,10 @@ enum class AlertReason(val messageTr: String) {
     HEAD_DROP("Başınız öne düştü — uyanın!"),
     FREQUENT_YAWNING("Sık esneme tespit edildi, mola vermeyi düşünün"),
     LOOKING_AWAY("Gözünüzü yoldan ayırdınız"),
-    NO_FACE_OR_LOW_LIGHT("Yüz algılanamıyor veya kabin ışığı çok düşük")
+    NO_FACE_OR_LOW_LIGHT("Yüz algılanamıyor veya kabin ışığı çok düşük"),
+    SUNGLASSES_AUTO("Güneş gözlüğü algılandı — baş düşmesi ve esneme modu aktif"),
+    ON_BREAK("Mola aktif — kamera ve alarmlar dinlenmede"),
+    PARKED_STANDBY("Araç duruyor (GPS < 3 km/sa) — alarmlar sessiz beklemede")
 }
 
 data class NormalizedPoint(
@@ -35,6 +40,7 @@ data class FaceFrameMetrics(
     val headPitchDeg: Float = 0f,
     val headYawDeg: Float = 0f,
     val frameLuma: Float = 128f,
+    val eyeToCheekLumaRatio: Float = 1.0f,
     val inferenceMs: Int = 0,
     val leftEyeContour: List<NormalizedPoint> = emptyList(),
     val rightEyeContour: List<NormalizedPoint> = emptyList(),
@@ -47,6 +53,7 @@ data class DrowsinessEvaluation(
     val perclosPercent: Int,
     val calibrationProgress: Float,
     val calibratedEarBase: Float,
+    val autoSunglassesActive: Boolean,
     val yawnCount: Int,
     val warningCount: Int,
     val criticalAlarmCount: Int
@@ -62,6 +69,7 @@ data class CockpitTelemetry(
     val headPitchDeg: Float = 0f,
     val headYawDeg: Float = 0f,
     val frameLuma: Float = 128f,
+    val eyeToCheekLumaRatio: Float = 1.0f,
     val fps: Int = 0,
     val targetFps: Int = 10,
     val inferenceMs: Int = 0,
@@ -70,6 +78,13 @@ data class CockpitTelemetry(
     val batteryPercent: Int = 100,
     val isNightRedGlowActive: Boolean = false,
     val isSunglassesMode: Boolean = false,
+    val isAutoSunglassesActive: Boolean = false,
+    val isOnBreak: Boolean = false,
+    val isParkedStandby: Boolean = false,
+    val breakElapsedSeconds: Long = 0L,
+    val drivingElapsedSeconds: Long = 0L,
+    val isBreakRecommended: Boolean = false,
+    val breakRecommendationReason: String? = null,
     val isBlackboxActive: Boolean = false,
     val blackboxBufferedFrames: Int = 0,
     val lockedIncidentCount: Int = 0,

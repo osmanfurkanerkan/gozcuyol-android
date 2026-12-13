@@ -1,6 +1,8 @@
 package com.gozcuyol.app.core.audio
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -16,21 +18,31 @@ import com.gozcuyol.app.domain.model.DrowsinessState
 import java.util.Locale
 
 /**
- * Kademeli uyarı motoru:
- * - WARNING_L1: Türkçe sesli rehberlik (TTS) + hafif çift titreşim (10 sn bekleme süreli)
- * - CRITICAL_ALARM: Kesintisiz yüksek öncelikli siren tonu + güçlü titreşim + sesli uyarı
+ * Kademeli uyarı motoru + Spotify/YouTube AudioFocus yöneticisi:
+ * - WARNING_L1 / TTS: Arka plandaki müziği geçici kısar (MAY_DUCK), bitince serbest bırakır.
+ * - CRITICAL_ALARM / Kaza: Spotify/YouTube'u anında duraklatır (GAIN_TRANSIENT), yüksek sesli siren + TTS çalar.
  */
 class AlertManager(context: Context) {
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var toneGenerator: ToneGenerator? = null
+    private var activeFocusRequest: AudioFocusRequest? = null
 
     private var isCriticalLoopRunning = false
     private var lastWarningSpokenMs = 0L
     private var lastCriticalSpokenMs = 0L
+    private var lastInfoSpokenMs = 0L
+
+    private val releaseDuckRunnable = Runnable {
+        if (!isCriticalLoopRunning) {
+            abandonAudioFocus()
+        }
+    }
 
     private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val manager = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -76,6 +88,7 @@ class AlertManager(context: Context) {
         val now = SystemClock.uptimeMillis()
         when (state) {
             DrowsinessState.CRITICAL_ALARM -> {
+                requestAudioFocus(pauseOtherMedia = true)
                 startCriticalSiren()
                 if (now - lastCriticalSpokenMs >= 4_000L) {
                     lastCriticalSpokenMs = now
@@ -86,20 +99,80 @@ class AlertManager(context: Context) {
                 stopCriticalSiren()
                 if (now - lastWarningSpokenMs >= 10_000L) {
                     lastWarningSpokenMs = now
+                    requestAudioFocus(pauseOtherMedia = false)
                     vibrateGentle()
                     speak(reason.messageTr)
+                    scheduleDuckRelease()
                 }
             }
             DrowsinessState.NO_FACE_LOW_LIGHT -> {
                 stopCriticalSiren()
                 if (now - lastWarningSpokenMs >= 15_000L) {
                     lastWarningSpokenMs = now
+                    requestAudioFocus(pauseOtherMedia = false)
                     speak("Yüz algılanamıyor veya kabin ışığı düşük.")
+                    scheduleDuckRelease()
                 }
             }
-            DrowsinessState.ATTENTIVE, DrowsinessState.CALIBRATING -> {
+            DrowsinessState.ATTENTIVE,
+            DrowsinessState.CALIBRATING,
+            DrowsinessState.ON_BREAK,
+            DrowsinessState.PARKED_STANDBY -> {
                 stopCriticalSiren()
             }
+        }
+    }
+
+    fun speakInfoOnce(message: String, minCooldownMs: Long = 20_000L) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastInfoSpokenMs < minCooldownMs) return
+        lastInfoSpokenMs = now
+        requestAudioFocus(pauseOtherMedia = false)
+        speak(message)
+        scheduleDuckRelease()
+    }
+
+    fun triggerCrashCountdownAlert() {
+        requestAudioFocus(pauseOtherMedia = true)
+        startCriticalSiren()
+        speak("Olası kaza algılandı! İyiyseniz iptal butonuna basın.")
+    }
+
+    private fun requestAudioFocus(pauseOtherMedia: Boolean) {
+        val manager = audioManager ?: return
+        try {
+            mainHandler.removeCallbacks(releaseDuckRunnable)
+            abandonAudioFocus()
+            val gainType = if (pauseOtherMedia) {
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            } else {
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+            }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(gainType)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .build()
+            activeFocusRequest = req
+            manager.requestAudioFocus(req)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun scheduleDuckRelease() {
+        mainHandler.removeCallbacks(releaseDuckRunnable)
+        mainHandler.postDelayed(releaseDuckRunnable, 4_000L)
+    }
+
+    private fun abandonAudioFocus() {
+        val req = activeFocusRequest ?: return
+        activeFocusRequest = null
+        try {
+            audioManager?.abandonAudioFocusRequest(req)
+        } catch (_: Throwable) {
         }
     }
 
@@ -121,15 +194,12 @@ class AlertManager(context: Context) {
             vibrator?.cancel()
         } catch (_: Throwable) {
         }
-    }
-
-    fun triggerCrashCountdownAlert() {
-        startCriticalSiren()
-        speak("Olası kaza algılandı! İyiyseniz iptal butonuna basın.")
+        abandonAudioFocus()
     }
 
     fun stopAlerts() {
         stopCriticalSiren()
+        abandonAudioFocus()
         try {
             tts?.stop()
         } catch (_: Throwable) {
