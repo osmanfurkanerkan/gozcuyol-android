@@ -26,12 +26,14 @@ jobs:
       - name: Run unit tests (competition + playstore)
         run: ./gradlew testCompetitionDebugUnitTest testPlaystoreDebugUnitTest --stacktrace
 
-      - name: Assemble debug APKs
-        run: ./gradlew assembleCompetitionDebug assemblePlaystoreDebug --stacktrace
+      - name: Assemble debug and R8 release APKs
+        run: ./gradlew assembleCompetitionDebug assemblePlaystoreDebug assembleCompetitionRelease --stacktrace
 
-      - name: Upload competition debug APK artifact
+      - name: Upload competition APKs (Debug + R8 Release)
         uses: actions/upload-artifact@v4
         with:
-          name: gozcuyol-competition-debug-apk
-          path: app/build/outputs/apk/competition/debug/*.apk
-          retention-days: 7
+          name: gozcuyol-competition-apks
+          path: |
+            app/build/outputs/apk/competition/debug/*.apk
+            app/build/outputs/apk/competition/release/*.apk
+          retention-days: 14

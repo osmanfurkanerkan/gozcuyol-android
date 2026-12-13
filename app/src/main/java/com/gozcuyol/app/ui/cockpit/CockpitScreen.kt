@@ -213,6 +213,17 @@ fun CockpitScreen(
                         )
                     }
                 }
+                if (telemetry.isLowBatteryEco) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = WarningAmber) {
+                        Text(
+                            text = "Eko Pil (%${telemetry.batteryPercent})",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = AmoledBlack
+                        )
+                    }
+                }
                 if (telemetry.isBlackboxActive) {
                     Surface(shape = RoundedCornerShape(8.dp), color = CockpitCard) {
                         Text(
@@ -778,6 +789,44 @@ fun CockpitRoute(
                 telemetry.breakRecommendationReason ?: "15 dakika dinlenme molası önerilir.",
                 minCooldownMs = 120_000L
             )
+        }
+    }
+
+    // Sürüş Modunda Otomatik Ekran Karartma (Auto-Dim %10 parlaklık -> AMOLED'de ~%75 ekran tasarrufu)
+    DisposableEffect(
+        telemetry.isMonitoringActive,
+        telemetry.isEngineerOverlayEnabled,
+        telemetry.isNightRedGlowActive,
+        telemetry.isOnBreak,
+        telemetry.isAutoDimEnabled,
+        telemetry.state,
+        activeCrashAlert
+    ) {
+        val window = (context as? Activity)?.window
+        val attrs = window?.attributes
+        if (window != null && attrs != null) {
+            val isAlarmOrCrash = telemetry.state == DrowsinessState.CRITICAL_ALARM || activeCrashAlert != null
+            val shouldDim = telemetry.isMonitoringActive &&
+                telemetry.isAutoDimEnabled &&
+                !telemetry.isEngineerOverlayEnabled &&
+                !telemetry.isNightRedGlowActive &&
+                !telemetry.isOnBreak &&
+                !isAlarmOrCrash
+
+            attrs.screenBrightness = when {
+                isAlarmOrCrash -> 0.85f
+                shouldDim -> 0.10f
+                else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            window.attributes = attrs
+        }
+        onDispose {
+            val w = (context as? Activity)?.window
+            val a = w?.attributes
+            if (w != null && a != null) {
+                a.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                w.attributes = a
+            }
         }
     }
 

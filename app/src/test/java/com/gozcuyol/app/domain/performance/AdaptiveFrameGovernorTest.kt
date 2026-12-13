@@ -33,4 +33,11 @@ class AdaptiveFrameGovernorTest {
         // 105 ms sonra işlenmeli
         assertTrue(governor.shouldProcessFrame(1105L, DrowsinessState.ATTENTIVE, ThermalLevel.NOMINAL, true))
     }
+
+    @Test
+    fun lowBatteryEcoModeReducesFpsFurtherToExtendBatteryLife() {
+        val governor = AdaptiveFrameGovernor()
+        assertEquals(6, governor.targetFpsFor(DrowsinessState.ATTENTIVE, ThermalLevel.NOMINAL, true, isLowBatteryEco = true))
+        assertEquals(15, governor.targetFpsFor(DrowsinessState.CRITICAL_ALARM, ThermalLevel.NOMINAL, true, isLowBatteryEco = true))
+    }
 }

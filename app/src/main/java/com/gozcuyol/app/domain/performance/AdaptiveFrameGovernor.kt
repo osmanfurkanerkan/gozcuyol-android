@@ -26,22 +26,24 @@ class AdaptiveFrameGovernor {
     fun targetFpsFor(
         state: DrowsinessState,
         thermal: ThermalLevel,
-        adaptiveEnabled: Boolean
+        adaptiveEnabled: Boolean,
+        isLowBatteryEco: Boolean = false
     ): Int {
         if (!adaptiveEnabled) {
-            return when (thermal) {
+            val base = when (thermal) {
                 ThermalLevel.NOMINAL -> 24
                 ThermalLevel.MODERATE -> 15
                 ThermalLevel.SEVERE -> 10
                 ThermalLevel.CRITICAL -> 6
             }
+            return if (isLowBatteryEco) base.coerceAtMost(12) else base
         }
 
         val baseFps = when (state) {
             DrowsinessState.CRITICAL_ALARM,
             DrowsinessState.WARNING_L1,
-            DrowsinessState.CALIBRATING -> 24
-            DrowsinessState.ATTENTIVE -> 10
+            DrowsinessState.CALIBRATING -> if (isLowBatteryEco) 15 else 24
+            DrowsinessState.ATTENTIVE -> if (isLowBatteryEco) 6 else 10
             DrowsinessState.NO_FACE_LOW_LIGHT -> 6
             DrowsinessState.PARKED_STANDBY -> 4
             DrowsinessState.ON_BREAK -> 1
@@ -49,7 +51,7 @@ class AdaptiveFrameGovernor {
 
         return when (thermal) {
             ThermalLevel.NOMINAL -> baseFps
-            ThermalLevel.MODERATE -> baseFps.coerceAtMost(15).let { if (state == DrowsinessState.ATTENTIVE) 8 else it }
+            ThermalLevel.MODERATE -> baseFps.coerceAtMost(15).let { if (state == DrowsinessState.ATTENTIVE) minOf(it, 8) else it }
             ThermalLevel.SEVERE -> baseFps.coerceAtMost(10).let { if (state == DrowsinessState.ATTENTIVE) 5 else it }
             ThermalLevel.CRITICAL -> baseFps.coerceAtMost(6)
         }
@@ -59,9 +61,10 @@ class AdaptiveFrameGovernor {
         nowMs: Long,
         state: DrowsinessState,
         thermal: ThermalLevel,
-        adaptiveEnabled: Boolean
+        adaptiveEnabled: Boolean,
+        isLowBatteryEco: Boolean = false
     ): Boolean {
-        val targetFps = targetFpsFor(state, thermal, adaptiveEnabled).coerceAtLeast(1)
+        val targetFps = targetFpsFor(state, thermal, adaptiveEnabled, isLowBatteryEco).coerceAtLeast(1)
         val minIntervalMs = 1000L / targetFps
         if (lastProcessedMs == 0L || nowMs - lastProcessedMs >= minIntervalMs) {
             lastProcessedMs = nowMs
