@@ -85,6 +85,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var latestLat: Double? = null
     private var latestLng: Double? = null
     private var lastBlackboxCaptureMs = 0L
+    private val earHistoryBuffer = ArrayDeque<Float>()
     private var countdownJob: Job? = null
     private var thermalJob: Job? = null
     private var sessionClockJob: Job? = null
@@ -181,6 +182,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         sessionCrashDetected = false
         continuousDrivingSeconds = 0L
         lastBlackboxCaptureMs = 0L
+        earHistoryBuffer.clear()
 
         fpsWindowStartMs = SystemClock.uptimeMillis()
         framesInWindow = 0
@@ -203,6 +205,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 state = DrowsinessState.CALIBRATING,
                 alertReason = AlertReason.NONE,
                 calibrationProgress = 0f,
+                earHistory = emptyList(),
+                liveSafetyScore = 100,
                 thermalLevel = snap.level,
                 batteryTempC = snap.batteryTempC,
                 batteryPercent = snap.batteryPercent,
@@ -429,11 +433,23 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             current.isLowBatteryEco
         )
 
+        earHistoryBuffer.addLast(metrics.ear.coerceIn(0f, 0.45f))
+        while (earHistoryBuffer.size > 40) {
+            earHistoryBuffer.removeFirst()
+        }
+        val liveScore = DriverScoreCalculator.calculate(
+            criticalAlarmCount = eval.criticalAlarmCount + if (sessionCrashDetected) 1 else 0,
+            warningCount = eval.warningCount,
+            yawnCount = eval.yawnCount
+        )
+
         val updated = current.copy(
             state = eval.state,
             alertReason = eval.reason,
             earValue = metrics.ear,
             calibratedEarBase = eval.calibratedEarBase,
+            earHistory = earHistoryBuffer.toList(),
+            liveSafetyScore = liveScore,
             calibrationProgress = eval.calibrationProgress,
             perclosPercent = eval.perclosPercent,
             headPitchDeg = metrics.headPitchDeg,
@@ -638,6 +654,19 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             )
         }
 
+        earHistoryBuffer.clear()
+        val demoWave = listOf(
+            0.31f, 0.32f, 0.30f, 0.31f, 0.32f, 0.30f, 0.29f, 0.31f, 0.31f, 0.30f,
+            0.28f, 0.31f, 0.30f, 0.29f, 0.26f, 0.23f, 0.19f, 0.15f, 0.12f, 0.10f,
+            0.10f, 0.09f, 0.11f, 0.10f, 0.09f, 0.10f, 0.10f, 0.09f, 0.10f, 0.10f
+        )
+        demoWave.forEach { earHistoryBuffer.addLast(it) }
+        val liveScore = DriverScoreCalculator.calculate(
+            criticalAlarmCount = eval.criticalAlarmCount + if (sessionCrashDetected) 1 else 0,
+            warningCount = eval.warningCount,
+            yawnCount = eval.yawnCount
+        )
+
         val updated = _telemetry.value.copy(
             isMonitoringActive = true,
             isOnBreak = false,
@@ -645,6 +674,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             alertReason = eval.reason,
             earValue = 0.10f,
             calibratedEarBase = eval.calibratedEarBase,
+            earHistory = earHistoryBuffer.toList(),
+            liveSafetyScore = liveScore,
             calibrationProgress = 1f,
             perclosPercent = 42,
             headPitchDeg = -19.5f,
@@ -667,12 +698,15 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     fun recoverFromDemo() {
         demoSimulationActive = false
         drowsinessDetector.reset()
+        earHistoryBuffer.clear()
+        repeat(24) { earHistoryBuffer.addLast(0.31f) }
         _telemetry.update {
             it.copy(
                 isOnBreak = false,
                 state = DrowsinessState.ATTENTIVE,
                 alertReason = AlertReason.NONE,
                 earValue = 0.31f,
+                earHistory = earHistoryBuffer.toList(),
                 perclosPercent = 4,
                 headPitchDeg = -1.2f,
                 calibrationProgress = 1f
