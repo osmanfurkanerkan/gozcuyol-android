@@ -7,11 +7,14 @@ import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColor
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,15 +28,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Coffee
+import androidx.compose.material.icons.filled.NightlightRound
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RemoveRedEye
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -52,7 +65,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -63,16 +78,21 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gozcuyol.app.core.audio.AlertManager
 import com.gozcuyol.app.core.camera.DriverCameraView
 import com.gozcuyol.app.core.sensor.VehicleMotionMonitor
+import com.gozcuyol.app.domain.model.AlertReason
 import com.gozcuyol.app.domain.model.CockpitTelemetry
 import com.gozcuyol.app.domain.model.DrowsinessState
 import com.gozcuyol.app.domain.model.NormalizedPoint
 import com.gozcuyol.app.service.DrivingMonitorService
+import com.gozcuyol.app.ui.components.GlassSurfaceCard
+import com.gozcuyol.app.ui.components.LiveEarOscilloscope
+import com.gozcuyol.app.ui.components.SafetyRadarGauge
 import com.gozcuyol.app.ui.sos.SosCountdownOverlay
 import com.gozcuyol.app.ui.theme.AmoledBlack
 import com.gozcuyol.app.ui.theme.CockpitCard
 import com.gozcuyol.app.ui.theme.CriticalRed
 import com.gozcuyol.app.ui.theme.GozcuYolTheme
 import com.gozcuyol.app.ui.theme.NightRedGlow
+import com.gozcuyol.app.ui.theme.SafeCyan
 import com.gozcuyol.app.ui.theme.SafeGreen
 import com.gozcuyol.app.ui.theme.TextPrimary
 import com.gozcuyol.app.ui.theme.TextSecondary
@@ -97,12 +117,13 @@ fun CockpitScreen(
     onExportBenchmarkCsv: () -> Unit,
     cameraContent: @Composable (Modifier) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     val infiniteTransition = rememberInfiniteTransition(label = "alarm_flash")
     val flashingRed by infiniteTransition.animateColor(
         initialValue = CriticalRed,
         targetValue = NightRedGlow,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 380),
+            animation = tween(durationMillis = 360),
             repeatMode = RepeatMode.Reverse
         ),
         label = "alarm_color"
@@ -110,7 +131,8 @@ fun CockpitScreen(
 
     val statusColor = when (telemetry.state) {
         DrowsinessState.ATTENTIVE -> SafeGreen
-        DrowsinessState.ON_BREAK, DrowsinessState.PARKED_STANDBY -> TextSecondary
+        DrowsinessState.ON_BREAK -> SafeCyan
+        DrowsinessState.PARKED_STANDBY -> TextSecondary
         DrowsinessState.WARNING_L1, DrowsinessState.CALIBRATING, DrowsinessState.NO_FACE_LOW_LIGHT -> WarningAmber
         DrowsinessState.CRITICAL_ALARM -> flashingRed
     }
@@ -136,15 +158,16 @@ fun CockpitScreen(
     }
 
     Column(
-        modifier = screenModifier.padding(16.dp),
+        modifier = screenModifier.padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Üst Başlık & Mod Geçişi
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -152,51 +175,90 @@ fun CockpitScreen(
             ) {
                 Column {
                     Text(
-                        text = "GözcüYol Kokpit",
+                        text = "GözcüYol",
                         style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         color = TextPrimary
                     )
                     Text(
-                        text = "${telemetry.delegateLabel} • ${telemetry.fps}/${telemetry.targetFps} FPS • ${String.format(Locale.US, "%.1f°C", telemetry.batteryTempC)} • %${telemetry.batteryPercent}",
+                        text = if (telemetry.isEngineerOverlayEnabled) {
+                            "${telemetry.delegateLabel} • ${telemetry.fps}/${telemetry.targetFps} FPS • ${String.format(Locale.US, "%.1f°C", telemetry.batteryTempC)}"
+                        } else if (telemetry.isMonitoringActive) {
+                            "Aktif Koruma • %${telemetry.batteryPercent} Pil"
+                        } else {
+                            "Akıllı Sürüş Asistanı • Hazır"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     if (telemetry.isMonitoringActive && !telemetry.isOnBreak) {
                         OutlinedButton(
-                            onClick = onEnterPipRequested,
-                            shape = RoundedCornerShape(10.dp)
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onEnterPipRequested()
+                            },
+                            shape = RoundedCornerShape(12.dp)
                         ) {
+                            Icon(
+                                Icons.Filled.PictureInPictureAlt,
+                                contentDescription = "Mini Mod",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text("Mini", style = MaterialTheme.typography.labelSmall)
                         }
                     }
+
                     FilterChip(
                         selected = telemetry.isEngineerOverlayEnabled,
-                        onClick = onToggleEngineerOverlay,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleEngineerOverlay()
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Science,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
                         label = {
-                            Text(if (telemetry.isEngineerOverlayEnabled) "Demo" else "Sürüş")
+                            Text(
+                                if (telemetry.isEngineerOverlayEnabled) "Mühendis" else "Sürücü",
+                                style = MaterialTheme.typography.labelSmall
+                            )
                         }
                     )
                 }
             }
 
-            // Akıllı Durum Etiketleri
+            // Akıllı Durum Rozetleri
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 val sunglassesEffective = telemetry.isSunglassesMode || telemetry.isAutoSunglassesActive
                 FilterChip(
                     selected = sunglassesEffective,
-                    onClick = onToggleSunglassesMode,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSunglassesMode()
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Filled.RemoveRedEye, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
                     label = {
                         Text(
                             when {
-                                telemetry.isAutoSunglassesActive && !telemetry.isSunglassesMode -> "Oto Gözlük ✓"
-                                telemetry.isSunglassesMode -> "Gözlük: AÇIK"
+                                telemetry.isAutoSunglassesActive && !telemetry.isSunglassesMode -> "Oto Gözlük"
+                                telemetry.isSunglassesMode -> "Gözlük AÇIK"
                                 else -> "Gözlük"
                             },
                             style = MaterialTheme.typography.labelSmall
@@ -204,73 +266,66 @@ fun CockpitScreen(
                     }
                 )
                 if (telemetry.isNightRedGlowActive) {
-                    Surface(shape = RoundedCornerShape(8.dp), color = NightRedGlow) {
-                        Text(
-                            text = "Gece 620nm",
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextPrimary
-                        )
-                    }
+                    StatusMiniBadge(
+                        text = "Gece 620nm",
+                        icon = Icons.Filled.NightlightRound,
+                        bg = NightRedGlow,
+                        fg = TextPrimary
+                    )
                 }
                 if (telemetry.isLowBatteryEco) {
-                    Surface(shape = RoundedCornerShape(8.dp), color = WarningAmber) {
-                        Text(
-                            text = "Eko Pil (%${telemetry.batteryPercent})",
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = AmoledBlack
-                        )
-                    }
+                    StatusMiniBadge(
+                        text = "Eko Pil",
+                        icon = Icons.Filled.BatterySaver,
+                        bg = WarningAmber,
+                        fg = AmoledBlack
+                    )
                 }
                 if (telemetry.isBlackboxActive) {
-                    Surface(shape = RoundedCornerShape(8.dp), color = CockpitCard) {
-                        Text(
-                            text = "Kutu ${telemetry.blackboxBufferedFrames}/30",
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SafeGreen
-                        )
-                    }
+                    StatusMiniBadge(
+                        text = "${telemetry.blackboxBufferedFrames}/30",
+                        icon = Icons.Filled.Videocam,
+                        bg = CockpitCard,
+                        fg = SafeGreen
+                    )
                 }
             }
 
-            // Akıllı Yorgunluk / 2 Saat Mola Önerisi Kartı
-            if (telemetry.isBreakRecommended && !telemetry.isOnBreak && telemetry.breakRecommendationReason != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = CockpitCard),
-                    border = BorderStroke(1.5.dp, WarningAmber)
-                ) {
+            // Akıllı Mola Önerisi Kartı
+            AnimatedVisibility(
+                visible = telemetry.isBreakRecommended && !telemetry.isOnBreak && telemetry.breakRecommendationReason != null,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                GlassSurfaceCard(borderColor = WarningAmber) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                text = "MOLA ÖNERİSİ",
+                                text = "MOLA ZAMANI",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.ExtraBold,
                                 color = WarningAmber
                             )
                             Text(
-                                text = telemetry.breakRecommendationReason,
+                                text = telemetry.breakRecommendationReason.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextPrimary
                             )
                         }
                         Button(
-                            onClick = onToggleBreakMode,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onToggleBreakMode()
+                            },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = WarningAmber,
                                 contentColor = AmoledBlack
                             ),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Text("Mola", fontWeight = FontWeight.Bold)
                         }
@@ -278,244 +333,293 @@ fun CockpitScreen(
                 }
             }
 
-            // Durum Kartı
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = CockpitCard),
-                border = BorderStroke(2.dp, statusColor)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = if (telemetry.isMonitoringActive) {
-                                "SÜRÜŞ ${formatDurationMmSs(telemetry.drivingElapsedSeconds)}"
-                            } else {
-                                "BEKLEMEDE"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary
-                        )
-                        Text(
-                            text = "Termal: ${telemetry.thermalLevel.labelTr}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = telemetry.state.labelTr,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = statusColor
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = telemetry.alertReason.messageTr,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextPrimary
-                    )
-
-                    if (telemetry.isMonitoringActive && telemetry.state == DrowsinessState.CALIBRATING) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        LinearProgressIndicator(
-                            progress = { telemetry.calibrationProgress },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = WarningAmber,
-                            trackColor = AmoledBlack
-                        )
-                    }
-                }
-            }
-
             if (errorMessage != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = NightRedGlow
-                ) {
-                    Text(
-                        text = errorMessage,
-                        modifier = Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextPrimary
-                    )
+                GlassSurfaceCard(borderColor = CriticalRed) {
+                    Text(text = errorMessage, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
                 }
             }
 
             if (statusBanner != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = CockpitCard
-                ) {
-                    Text(
-                        text = statusBanner,
-                        modifier = Modifier.padding(10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SafeGreen
-                    )
+                GlassSurfaceCard(borderColor = SafeGreen.copy(alpha = 0.6f)) {
+                    Text(text = statusBanner, style = MaterialTheme.typography.bodySmall, color = SafeGreen)
                 }
             }
 
-            // Mola Modu Ekranı (Kamera ve alarmlar dinlenmede)
-            if (telemetry.isOnBreak) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CockpitCard)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+            // ANA İÇERİK: Mola Modu / Sürücü Modu / Mühendis Modu
+            when {
+                telemetry.isOnBreak -> {
+                    GlassSurfaceCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderColor = SafeCyan.copy(alpha = 0.6f)
                     ) {
-                        Text(
-                            text = "MOLA SÜRESİ",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary
-                        )
-                        Text(
-                            text = formatDurationMmSs(telemetry.breakElapsedSeconds),
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.Black,
-                            color = SafeGreen
-                        )
-                        LinearProgressIndicator(
-                            progress = { (telemetry.breakElapsedSeconds / 900f).coerceIn(0f, 1f) },
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            color = SafeGreen,
-                            trackColor = AmoledBlack
-                        )
-                        Text(
-                            text = "Güvenli sürüş için en az 15 dakika dinlenme önerilir.\nKamera ve alarmlar pil tasarrufu için duraklatıldı.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            textAlign = TextAlign.Center
-                        )
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SafetyRadarGauge(
+                                progress = (telemetry.breakElapsedSeconds / 900f).coerceIn(0.05f, 1f),
+                                accentColor = SafeCyan,
+                                centerHeadline = formatDurationMmSs(telemetry.breakElapsedSeconds),
+                                centerSubtitle = "Mola • 15 dk hedef",
+                                isPulsing = true,
+                                sizeDp = 210.dp
+                            )
+                            Text(
+                                text = "Kamera ve alarmlar pil tasarrufu için duraklatıldı.\nYola çıkmaya hazır olduğunda devam edebilirsin.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
-            } else if (telemetry.isEngineerOverlayEnabled) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CockpitCard)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+
+                !telemetry.isEngineerOverlayEnabled -> {
+                    // SÜRÜCÜ MODU — Sıfır teknik jargon, tek bakışta nefes alan Dairesel Güvenlik Radarı!
+                    val gaugeProgress = when {
+                        !telemetry.isMonitoringActive -> 0.12f
+                        telemetry.state == DrowsinessState.CALIBRATING -> telemetry.calibrationProgress.coerceIn(0.08f, 1f)
+                        telemetry.state == DrowsinessState.CRITICAL_ALARM -> 1f
+                        else -> (telemetry.liveSafetyScore / 100f).coerceIn(0.15f, 1f)
+                    }
+                    val radarHeadline = when {
+                        !telemetry.isMonitoringActive -> "HAZIR"
+                        telemetry.state == DrowsinessState.CALIBRATING -> "%${(telemetry.calibrationProgress * 100).toInt()}"
+                        telemetry.state == DrowsinessState.CRITICAL_ALARM -> "UYAN!"
+                        telemetry.state == DrowsinessState.WARNING_L1 -> "DİKKAT"
+                        telemetry.state == DrowsinessState.PARKED_STANDBY -> "PARK"
+                        else -> "GÜVENLİ"
+                    }
+                    val radarSubtitle = when {
+                        !telemetry.isMonitoringActive -> "Başlatmak için dokun"
+                        telemetry.state == DrowsinessState.CALIBRATING -> "Göz kalibrasyonu..."
+                        else -> telemetry.alertReason.messageTr
+                    }
+
+                    GlassSurfaceCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderColor = statusColor.copy(alpha = 0.55f)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(185.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AmoledBlack),
-                            contentAlignment = Alignment.Center
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            when {
-                                !hasCameraPermission -> {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Kamera ve konum izni gerekli",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary
-                                        )
-                                        OutlinedButton(onClick = onRequestPermissions) {
-                                            Text("İzinleri Ver")
+                            SafetyRadarGauge(
+                                progress = gaugeProgress,
+                                accentColor = statusColor,
+                                centerHeadline = radarHeadline,
+                                centerSubtitle = radarSubtitle,
+                                isPulsing = telemetry.isMonitoringActive,
+                                sizeDp = 224.dp
+                            )
+
+                            // Sürücü için 3 sade gösterge: Hız • Süre • Canlı Puan
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                DriverStatColumn(
+                                    value = "${telemetry.speedKmh.toInt()}",
+                                    unit = "km/sa",
+                                    label = "Hız"
+                                )
+                                DriverStatColumn(
+                                    value = formatDurationMmSs(telemetry.drivingElapsedSeconds),
+                                    unit = "dk:sn",
+                                    label = "Sürüş"
+                                )
+                                DriverStatColumn(
+                                    value = "${telemetry.liveSafetyScore}",
+                                    unit = "/100",
+                                    label = "Puan",
+                                    highlightColor = if (telemetry.liveSafetyScore >= 80) SafeGreen else WarningAmber
+                                )
+                            }
+                        }
+                    }
+
+                    // Sürücü Modunda hızlı tek dokunuş bilgi kartı
+                    GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (telemetry.isMonitoringActive) "Canlı Kamera & 50 Hz Kaza Koruması Aktif" else "İnternetsiz On-Device Koruma",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Spotify veya Google Maps açarsan Mini Mod köşede seni izlemeye devam eder.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    // MÜHENDİS / DEMO MODU — 478 Landmark Kamera + Canlı EAR Osiloskop + Simülasyon
+                    GlassSurfaceCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderColor = statusColor.copy(alpha = 0.7f)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = telemetry.state.labelTr,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = statusColor
+                                    )
+                                    Text(
+                                        text = telemetry.alertReason.messageTr,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = AmoledBlack
+                                ) {
+                                    Text(
+                                        text = "${telemetry.liveSafetyScore}/100",
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Black,
+                                        color = statusColor
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(176.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(AmoledBlack),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when {
+                                    !hasCameraPermission -> {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Kamera ve konum izni gerekli",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextSecondary
+                                            )
+                                            OutlinedButton(onClick = onRequestPermissions) {
+                                                Text("İzinleri Ver")
+                                            }
                                         }
                                     }
+                                    telemetry.isMonitoringActive -> {
+                                        cameraContent(Modifier.fillMaxSize())
+                                        LandmarkOverlayCanvas(
+                                            leftEye = telemetry.leftEyeContour,
+                                            rightEye = telemetry.rightEyeContour,
+                                            faceOval = telemetry.faceOvalContour,
+                                            accentColor = statusColor,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    else -> {
+                                        Text(
+                                            text = "CameraX 480×360 + MediaPipe 478 Yüz Noktası\nBaşlat'a bastığında canlı akış başlar",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
-                                telemetry.isMonitoringActive -> {
-                                    cameraContent(Modifier.fillMaxSize())
-                                    LandmarkOverlayCanvas(
-                                        leftEye = telemetry.leftEyeContour,
-                                        rightEye = telemetry.rightEyeContour,
-                                        faceOval = telemetry.faceOvalContour,
-                                        accentColor = statusColor,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                            }
+
+                            // CANLI EAR OSİLOSKOP GRAFİĞİ
+                            LiveEarOscilloscope(
+                                samples = telemetry.earHistory,
+                                dynamicThreshold = telemetry.calibratedEarBase * 0.68f,
+                                accentColor = statusColor
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                MetricTile("EAR", String.format(Locale.US, "%.2f", telemetry.earValue))
+                                MetricTile("PERCLOS", "%${telemetry.perclosPercent}")
+                                MetricTile("G-Kuvveti", String.format(Locale.US, "%.1fG", telemetry.currentGForce))
+                                MetricTile("Gecikme", "${telemetry.inferenceMs} ms")
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                MetricTile("Ort/P95", "${telemetry.benchmarkAvgMs}/${telemetry.benchmarkP95Ms}")
+                                MetricTile("Göz/Yanak", String.format(Locale.US, "%.2f", telemetry.eyeToCheekLumaRatio))
+                                MetricTile("Uyarı", "${telemetry.warningCount}/${telemetry.criticalAlarmCount}")
+                                MetricTile("Kilitli", "${telemetry.lockedIncidentCount}")
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onTriggerDemoMicroSleep()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Uyku", style = MaterialTheme.typography.labelSmall)
                                 }
-                                else -> {
-                                    Text(
-                                        text = "PiP Mini Mod: Spotify/YouTube/Maps açıkken\nköşede canlı göz & kaza takibi sürer",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary,
-                                        textAlign = TextAlign.Center
-                                    )
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onTriggerDemoCrash()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, CriticalRed)
+                                ) {
+                                    Text("Kaza 5G", style = MaterialTheme.typography.labelSmall, color = CriticalRed)
                                 }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            MetricTile(
-                                label = "EAR",
-                                value = String.format(Locale.US, "%.2f", telemetry.earValue)
-                            )
-                            MetricTile(label = "PERCLOS", value = "%${telemetry.perclosPercent}")
-                            MetricTile(
-                                label = "G-Kuvveti",
-                                value = String.format(Locale.US, "%.1fG", telemetry.currentGForce)
-                            )
-                            MetricTile(label = "Gecikme", value = "${telemetry.inferenceMs} ms")
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            MetricTile(label = "Ort/P95", value = "${telemetry.benchmarkAvgMs}/${telemetry.benchmarkP95Ms}")
-                            MetricTile(
-                                label = "Göz/Yanak",
-                                value = String.format(Locale.US, "%.2f", telemetry.eyeToCheekLumaRatio)
-                            )
-                            MetricTile(label = "Uyarı", value = "${telemetry.warningCount}/${telemetry.criticalAlarmCount}")
-                            MetricTile(label = "Kilitli", value = "${telemetry.lockedIncidentCount}")
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onTriggerDemoMicroSleep,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Uyku", style = MaterialTheme.typography.labelSmall)
-                            }
-                            OutlinedButton(
-                                onClick = onTriggerDemoCrash,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, CriticalRed)
-                            ) {
-                                Text("Kaza 5G", style = MaterialTheme.typography.labelSmall, color = CriticalRed)
-                            }
-                            OutlinedButton(
-                                onClick = onRecoverFromDemo,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Normal", style = MaterialTheme.typography.labelSmall)
-                            }
-                            OutlinedButton(
-                                onClick = onExportBenchmarkCsv,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("CSV", style = MaterialTheme.typography.labelSmall)
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRecoverFromDemo()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Normal", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onExportBenchmarkCsv()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("CSV", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
@@ -525,50 +629,70 @@ fun CockpitScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Alt Ana Aksiyon Butonları (Büyük, Eldiven/Tek El Dostu + Haptik)
         if (telemetry.isMonitoringActive) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
-                    onClick = onToggleBreakMode,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleBreakMode()
+                    },
                     modifier = Modifier
                         .weight(1f)
-                        .height(54.dp),
-                    shape = RoundedCornerShape(14.dp),
+                        .height(56.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (telemetry.isOnBreak) SafeGreen else WarningAmber,
                         contentColor = AmoledBlack
                     )
                 ) {
+                    Icon(
+                        imageVector = if (telemetry.isOnBreak) Icons.Filled.PlayArrow else Icons.Filled.Coffee,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (telemetry.isOnBreak) "Yola Devam" else "Mola Ver",
+                        text = if (telemetry.isOnBreak) "Devam Et" else "Mola Ver",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
 
                 Button(
-                    onClick = onToggleMonitoring,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleMonitoring()
+                    },
                     modifier = Modifier
                         .weight(1f)
-                        .height(54.dp),
-                    shape = RoundedCornerShape(14.dp),
+                        .height(56.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = CriticalRed,
                         contentColor = AmoledBlack
                     )
                 ) {
+                    Icon(
+                        imageVector = Icons.Filled.Stop,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Bitir & Kaydet",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
             }
         } else {
             Button(
                 onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     if (!hasCameraPermission) {
                         onRequestPermissions()
                     } else {
@@ -577,19 +701,71 @@ fun CockpitScreen(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(14.dp),
+                    .height(58.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = SafeGreen,
                     contentColor = AmoledBlack
                 )
             ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Sürüş Takibini Başlat",
+                    text = "Sürüş Korumasını Başlat",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun DriverStatColumn(
+    value: String,
+    unit: String,
+    label: String,
+    highlightColor: Color = TextPrimary
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Black,
+                color = highlightColor
+            )
+            Spacer(modifier = Modifier.width(2.dp))
+            Text(
+                text = unit,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                modifier = Modifier.padding(bottom = 3.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+        )
+    }
+}
+
+@Composable
+private fun StatusMiniBadge(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    bg: Color,
+    fg: Color
+) {
+    Surface(shape = RoundedCornerShape(10.dp), color = bg) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+            Text(text = text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = fg)
         }
     }
 }
@@ -599,7 +775,8 @@ private fun PipMiniCockpit(telemetry: CockpitTelemetry) {
     val accent = when (telemetry.state) {
         DrowsinessState.ATTENTIVE -> SafeGreen
         DrowsinessState.CRITICAL_ALARM -> CriticalRed
-        DrowsinessState.ON_BREAK, DrowsinessState.PARKED_STANDBY -> TextSecondary
+        DrowsinessState.ON_BREAK -> SafeCyan
+        DrowsinessState.PARKED_STANDBY -> TextSecondary
         else -> WarningAmber
     }
 
@@ -629,12 +806,7 @@ private fun PipMiniCockpit(telemetry: CockpitTelemetry) {
                 textAlign = TextAlign.Center
             )
             Text(
-                text = String.format(
-                    Locale.US,
-                    "EAR %.2f • %.1fG",
-                    telemetry.earValue,
-                    telemetry.currentGForce
-                ),
+                text = "${telemetry.liveSafetyScore}/100 • ${telemetry.speedKmh.toInt()} km/sa",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextPrimary
             )
@@ -771,12 +943,10 @@ fun CockpitRoute(
         )
     }
 
-    // Sürüş aktifken (mola hariç) başka uygulamaya (Spotify/Maps/YouTube) geçince otomatik PiP
     LaunchedEffect(telemetry.isMonitoringActive, telemetry.isOnBreak) {
         onAutoPipEligibleChanged(telemetry.isMonitoringActive && !telemetry.isOnBreak)
     }
 
-    // Otomatik güneş gözlüğü veya mola önerisi devreye girince tek seferlik sesli bilgilendirme
     LaunchedEffect(telemetry.isAutoSunglassesActive) {
         if (telemetry.isAutoSunglassesActive && telemetry.isMonitoringActive && !telemetry.isOnBreak) {
             alertManager.speakInfoOnce("Güneş gözlüğü algılandı. Baş düşmesi ve esneme modu aktif.")
@@ -881,7 +1051,6 @@ fun CockpitRoute(
         return
     }
 
-    // PiP modundayken (Spotify/YouTube/Maps üstünde) kamera önizlemesiz canlı takibe devam eder!
     if (isInPipMode) {
         if (telemetry.isMonitoringActive && hasCameraPermission && !telemetry.isOnBreak) {
             DriverCameraView(
@@ -943,17 +1112,49 @@ fun CockpitRoute(
     )
 }
 
-@Preview(showBackground = true, backgroundColor = 0xFF000000, name = "Faz 3.5 - Mola & PiP")
+@Preview(showBackground = true, backgroundColor = 0xFF000000, name = "v1.1 Sürücü Modu")
 @Composable
-private fun CockpitPreviewBreak() {
+private fun CockpitPreviewDriverMode() {
     GozcuYolTheme {
         CockpitScreen(
             telemetry = CockpitTelemetry(
                 isMonitoringActive = true,
-                isOnBreak = true,
-                state = DrowsinessState.ON_BREAK,
-                breakElapsedSeconds = 264L,
-                drivingElapsedSeconds = 3600L
+                isEngineerOverlayEnabled = false,
+                speedKmh = 88f,
+                drivingElapsedSeconds = 1842L,
+                liveSafetyScore = 96
+            ),
+            hasCameraPermission = true,
+            errorMessage = null,
+            statusBanner = null,
+            onToggleMonitoring = {},
+            onToggleBreakMode = {},
+            onToggleEngineerOverlay = {},
+            onToggleSunglassesMode = {},
+            onEnterPipRequested = {},
+            onRequestPermissions = {},
+            onTriggerDemoMicroSleep = {},
+            onTriggerDemoCrash = {},
+            onRecoverFromDemo = {},
+            onExportBenchmarkCsv = {},
+            cameraContent = {}
+        )
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF000000, name = "v1.1 Mühendis Osiloskop")
+@Composable
+private fun CockpitPreviewEngineerMode() {
+    GozcuYolTheme {
+        CockpitScreen(
+            telemetry = CockpitTelemetry(
+                isMonitoringActive = true,
+                isEngineerOverlayEnabled = true,
+                state = DrowsinessState.CRITICAL_ALARM,
+                alertReason = AlertReason.MICRO_SLEEP,
+                earValue = 0.10f,
+                earHistory = listOf(0.31f, 0.30f, 0.31f, 0.28f, 0.22f, 0.15f, 0.11f, 0.10f, 0.09f, 0.10f),
+                liveSafetyScore = 80
             ),
             hasCameraPermission = true,
             errorMessage = null,
